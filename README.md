@@ -1,12 +1,10 @@
 # 引力节拍 · Gravity Beat
 
-用 Unity 与 C# 开发的四轨节奏游戏原型，将音乐判定与动态重力机制结合。玩家不仅需要准确击中音符，还要管理判定线偏移、稳定度和校准能量，在节奏中维持平衡。
+这是一个使用 Unity 和 C# 制作的四轨节奏游戏。玩家跟随音乐击打音符，同时应对重力带来的判定线变化。
 
 ## 在线试玩
 
 [引力节拍 · Gravity Beat](https://liboyan5427.itch.io/gravity-beat)
-
-本文依据 2026-10-13 本地工作目录中的最新代码整理，包含尚未提交到原有版本控制的修改。
 
 ## 核心体验
 
@@ -14,10 +12,12 @@
 - **配平机制**：在有效窗口内以 Perfect / Good 命中相反重量音符，可触发配平，收敛偏移与速度，并获得额外分数、稳定度与能量。稳定音符也参与相关配平处理。
 - **主动校准**：消耗能量使用 Space 校准判定线，并短暂锁定重力变化。
 - **稳定度系统**：Bad、Miss 及过大的判定线偏移会扣除稳定度；稳定度耗尽时失败。
-- **独立 2D 模式**：提供固定判定线的四轨演奏界面，复用歌曲、谱面和计分数据；当前 2D 控制器未接入 3D 的重量、稳定度与配平玩法。
+- **垂直 2D 模式**：固定判定线的四轨演奏，沿用同一套歌曲和谱面。
+- **玩家工坊**：导入本地歌曲，试听并编辑谱面，也可以按叠谱、乱谱或切谱生成草稿，调整后保存。
+- **自动定级**：根据谱面音符密度、双押和同轨连打计算等级。
 - **选曲与难度**：SongConfig 组织歌曲、封面、试听片段以及 Easy / Normal / Hard 谱面；缺失谱面的难度会在界面提示。
 - **完整演奏流程**：开场倒计时、重力教程、暂停与恢复倒计时、重试、结算、返回选曲。
-- **本地设置与记录**：音量、音符流速、输入偏移及歌曲/难度对应的最佳分数和连击通过 PlayerPrefs 保存。
+- **设置与记录**：调整音量、音符流速、判定偏移、分辨率和帧率。最佳分数与连击保存在本地。
 
 ## 操作
 
@@ -27,8 +27,6 @@
 | Space | 3D 模式主动校准，需足够能量 |
 | Esc | 暂停 / 恢复 |
 | 鼠标 | 菜单、选曲、难度与设置 |
-
-以上轨道按键已核对 `RhythmInput.cs`、3D 场景序列化配置与 `Rhythm2DGameManager.cs`。3D 控件可在 Inspector 中重新配置。
 
 ## 环境与运行
 
@@ -40,7 +38,7 @@
 3. 打开 `Assets/Scenes/MainMenuScene.unity`，点击 Play。
 4. 进入选曲，选择歌曲和难度，再进入 3D 或 2D 模式。
 
-Build Settings 已启用以下场景：`MainMenuScene`、`SongSelectScene`、`RhythmTestScene`、`Rhythm2DScene`。构建桌面程序时使用 Unity 的 File → Build Settings，并保持这些场景启用。
+Build Settings 已包含主菜单、选曲、3D 演奏、2D 演奏、设置和玩家工坊场景。
 
 ## 谱面与扩展
 
@@ -59,13 +57,17 @@ Build Settings 已启用以下场景：`MainMenuScene`、`SongSelectScene`、`Rh
 | `NoteSpawner.cs`、`Note.cs`、`RhythmInput.cs` | 音符生成、移动与输入 |
 | `JudgeSystem.cs`、`ScoreManager.cs` | 时间判定、计分、配平奖励与本地最佳记录 |
 | `JudgeLineController.cs`、`StabilitySystem.cs` | 重力偏移、校准能量、配平与失败条件 |
-| `Rhythm2DGameManager.cs` | 独立的 2D 演奏流程及运行时 UI |
+| `Rhythm2DGameManager.cs`、`Stage2DVisuals.cs` | 2D 演奏流程与轨道显示 |
+| `Stage3DVisuals.cs`、`StageHud.cs` | 3D 轨道、判定反馈与演奏 HUD |
+| `ChartDifficulty.cs` | 谱面自动定级 |
+| `WorkshopEditor.cs`、`WorkshopChartGenerator.cs` | 玩家制谱、音频分析与自动生成 |
+| `SettingsSceneController.cs` | 分辨率、帧率和演奏偏好设置 |
 | `GravityHUD.cs`、`GravityTutorialUI.cs`、`HitEffectSystem.cs` | 重力提示、教程与反馈 |
 | `Assets/Audio`、`Assets/Charts`、`Assets/SongConfigs` | 音乐、谱面与歌曲配置 |
 | `Assets/Scenes`、`Assets/Prefabs` | 场景与预制体 |
 
 ## 当前范围
 
-这是持续迭代的本地单人游戏原型，README 描述源码已有功能，不代表已完成本次 Unity 构建或逐项运行验收。运行结果以对应版本 Unity 中的实际场景为准。
+这是持续开发中的单人游戏原型，功能和谱面仍会继续调整。
 
 仓库保留 Unity `.meta`、Assets、Packages 和 ProjectSettings，排除 Library、Temp、Logs、UserSettings、构建产物和旧 ZIP。首次打开会重新生成缓存。第三方音乐、字体与素材按各自权利和许可使用；仓库未为这些资源授予额外的再分发许可。
