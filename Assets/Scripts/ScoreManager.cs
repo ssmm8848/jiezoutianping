@@ -26,6 +26,8 @@ public class ScoreManager : MonoBehaviour
     [Header("UI")]
     public TMP_Text scoreText;
     public TMP_Text comboText;
+    internal TimingDistribution Timing { get; } = new TimingDistribution();
+    internal MistakePractice Mistakes { get; } = new MistakePractice();
 
     private void Start()
     {
@@ -34,6 +36,13 @@ public class ScoreManager : MonoBehaviour
 
     public void ResetScore()
     {
+        Mistakes.Clear();
+        ResetRoundScore();
+    }
+
+    internal void ResetRoundScore()
+    {
+        Timing.Clear();
         score = 0;
         combo = 0;
         maxCombo = 0;
@@ -82,11 +91,21 @@ public class ScoreManager : MonoBehaviour
         UpdateUI();
     }
 
-    public void FinalizeRun(string songId, string difficulty)
+    internal void ApplyTimedJudgement(JudgeResult result, float secondsFromBeat, float noteTime)
+    {
+        Mistakes.Record(noteTime, result);
+        if (result != JudgeResult.Miss)
+            Timing.Record(secondsFromBeat);
+        ApplyJudgeResult(result);
+    }
+
+    public void FinalizeRun(string songId, string difficulty, int revision = 0)
     {
         string safeSongId = string.IsNullOrEmpty(songId) ? "unknown" : songId;
         string safeDifficulty = string.IsNullOrEmpty(difficulty) ? "unknown" : difficulty;
         string keySuffix = $"{safeSongId}_{safeDifficulty}";
+        if (revision > 0)
+            keySuffix += $"_r{revision}";
         string scoreKey = $"GB_BestScore_{keySuffix}";
         string comboKey = $"GB_BestCombo_{keySuffix}";
 

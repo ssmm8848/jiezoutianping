@@ -10,11 +10,6 @@ public class Rhythm2DGameManager : MonoBehaviour
     private const float PerfectWindow = 0.05f;
     private const float GoodWindow = 0.10f;
     private const float BadWindow = 0.15f;
-    private const string NoteSpeedKey = "GB_NoteSpeed";
-    private const string InputOffsetKey = "GB_InputOffsetMs";
-    private const float MinNoteSpeed = 4f;
-    private const float MaxNoteSpeed = 24f;
-    private static Sprite uiSprite;
     private static Sprite circleSprite;
 
     private static readonly KeyCode[] LaneKeys =
@@ -51,21 +46,29 @@ public class Rhythm2DGameManager : MonoBehaviour
     private RectTransform canvasRect;
     private RectTransform trackRect;
     private AnimatedBackdropRawImage animatedBackdrop;
-    private Image judgeLineImage;
-    private TMP_Text scoreText;
-    private TMP_Text comboText;
-    private TMP_Text judgementText;
-    private TMP_Text songInfoText;
+    private Stage2DVisuals stageVisuals;
+    private StageHud stageHud;
     private TMP_Text leadInText;
     private GameObject pausePanel;
     private GameObject resultPanel;
     private TMP_Text resultTitleText;
     private TMP_Text resultDetailsText;
+    private TimingResultsView resultTimingView;
+    private MistakePracticeView mistakePracticeView;
+    private RectTransform resultRetry, resultSelect;
     private TMP_Text pauseNoteSpeedLabel;
     private Slider pauseNoteSpeedSlider;
+    private TMP_Text pauseOffsetLabel;
+    private Slider pauseOffsetSlider;
 
     private AudioSource musicSource;
+    private AudioSource hitAudio;
+    private readonly RhythmPlaybackClock playback = new RhythmPlaybackClock();
+    private readonly float[] pressStrength = new float[4];
     private ScoreManager scoreManager;
+    private PracticeRun practiceRun;
+    private PracticeHud practiceHud;
+    private float PlaybackSpeed => practiceRun != null ? practiceRun.Options.Speed : 1f;
     private SongConfig selectedSong;
     private ChartJsonData chartData;
 
@@ -76,20 +79,14 @@ public class Rhythm2DGameManager : MonoBehaviour
     private float laneWidth;
     private float fallDuration;
     private float noteSpeed;
-    private float leadInDuration;
-    private float leadInElapsed;
     private float currentSongTime;
     private float inputOffsetSeconds;
-    private float judgementTimer;
-    private float lineFlashTimer;
     private float backgroundElapsed;
-    private Color lineBaseColor = new Color32(112, 230, 255, 255);
-    private Color lineFlashColor = new Color32(255, 224, 113, 255);
     private int nextNoteIndex;
     private float lastNoteTime;
-    private bool musicStarted;
     private bool isPaused;
     private bool isFinished;
+    private float resumeAt;
 
     private void Awake()
     {
@@ -101,10 +98,14 @@ public class Rhythm2DGameManager : MonoBehaviour
         musicSource.loop = false;
         musicSource.spatialBlend = 0f;
         musicSource.volume = 1f;
+        hitAudio = RhythmFeedback.CreateSoundSource(gameObject);
     }
 
     private void Start()
     {
+        PracticeOptions options = SelectedSongData.Instance != null ? SelectedSongData.Instance.Practice : null;
+        if (options != null)
+            practiceRun = new PracticeRun(options);
         BuildUserInterface();
         LoadSelectedChart();
         SetupScoreManager();
@@ -116,6 +117,8 @@ public class Rhythm2DGameManager : MonoBehaviour
             return;
         }
 
+        if (practiceRun != null)
+            practiceHud = new PracticeHud(canvasRect, new Vector2(42f, -132f), practiceRun, FinishRun);
         BeginRun();
     }
 
@@ -123,6 +126,29 @@ public class Rhythm2DGameManager : MonoBehaviour
     {
         if (isFinished)
         {
+            return;
+        }
+        if (resumeAt > 0f)
+        {
+            if (Input.GetKeyDown(KeyCode.Escape))
+            {
+                resumeAt = 0f;
+                leadInText.enabled = false;
+                pausePanel.SetActive(true);
+            }
+            else
+            {
+                float remaining = resumeAt - Time.unscaledTime;
+                leadInText.text = Mathf.Max(1, Mathf.CeilToInt(remaining)).ToString();
+                if (remaining <= 0f)
+                {
+                    resumeAt = 0f;
+                    isPaused = false;
+                    ResumeNotesFromTop();
+                    stageHud.SetFeedbackVisible(true);
+                    practiceHud?.SetVisible(true);
+                }
+            }
             return;
         }
 
@@ -153,9 +179,13 @@ public class Rhythm2DGameManager : MonoBehaviour
         SpawnDueNotes();
         UpdateNotes();
         HandleLaneInput();
-        UpdateJudgementFeedback();
+        stageVisuals.Tick(currentSongTime + inputOffsetSeconds * PlaybackSpeed, chartData.bpm, chartData.offset, chartData.beatTimes,
+            fallDuration, practiceRun?.Options.Start ?? 0f, practiceRun?.Options.End ?? (float)playback.Duration);
+        float progressTime = playback.IsResumeApproach ? (float)playback.ResumeChartTime : currentSongTime;
+        stageHud.Refresh(scoreManager, progressTime, (float)playback.Duration);
         UpdateBackgroundSparkles();
-        UpdateRunCompletion();
+        if (!playback.IsResumeApproach)
+            UpdateRunCompletion();
     }
 
     private void EnsureMainCamera()
@@ -219,11 +249,11 @@ public class Rhythm2DGameManager : MonoBehaviour
         CreateBackground(canvasRect);
         Canvas.ForceUpdateCanvases();
 
-        trackWidth = Mathf.Min(610f, canvasRect.rect.width * 0.54f);
+        trackWidth = Mathf.Min(540f, canvasRect.rect.width * 0.52f);
         trackHeight = Mathf.Min(930f, canvasRect.rect.height * 0.92f);
         laneWidth = trackWidth / LaneKeys.Length;
-        spawnY = trackHeight * 0.5f - 125f;
-        judgeY = -trackHeight * 0.5f + trackHeight * 0.22f;
+        spawnY = trackHeight * 0.5f - 62f;
+        judgeY = -trackHeight * 0.5f + trackHeight * 0.20f;
 
         CreateBackgroundSparkles();
         CreateTrack();
@@ -248,129 +278,29 @@ public class Rhythm2DGameManager : MonoBehaviour
         RectTransform shadeRect = shadeObject.GetComponent<RectTransform>();
         Stretch(shadeRect);
         Image shade = shadeObject.GetComponent<Image>();
-        shade.color = new Color32(2, 9, 25, 42);
+        shade.color = new Color32(2, 9, 25, 72);
         shade.raycastTarget = false;
     }
 
     private void CreateTrack()
     {
-        trackRect = CreateRect("Vertical Track", canvasRect);
-        SetCenteredRect(trackRect, new Vector2(trackWidth, trackHeight), Vector2.zero);
-
-        Image trackImage = trackRect.gameObject.AddComponent<Image>();
-        trackImage.sprite = GetUiSprite();
-        trackImage.type = Image.Type.Sliced;
-        trackImage.color = new Color32(5, 13, 29, 235);
-        trackImage.raycastTarget = false;
-
-        Outline trackOutline = trackRect.gameObject.AddComponent<Outline>();
-        trackOutline.effectColor = new Color32(255, 204, 113, 210);
-        trackOutline.effectDistance = new Vector2(3f, -3f);
-        trackOutline.useGraphicAlpha = true;
-
-        for (int lane = 0; lane < LaneKeys.Length; lane++)
-        {
-            RectTransform laneRect = CreateRect("Lane " + (lane + 1), trackRect);
-            laneRect.anchorMin = new Vector2(lane / (float)LaneKeys.Length, 0f);
-            laneRect.anchorMax = new Vector2((lane + 1) / (float)LaneKeys.Length, 1f);
-            laneRect.offsetMin = Vector2.zero;
-            laneRect.offsetMax = Vector2.zero;
-
-            Image laneImage = laneRect.gameObject.AddComponent<Image>();
-            laneImage.sprite = GetUiSprite();
-            laneImage.type = Image.Type.Sliced;
-            laneImage.color = lane % 2 == 0
-                ? new Color32(34, 77, 106, 52)
-                : new Color32(78, 74, 119, 48);
-            laneImage.raycastTarget = false;
-
-            if (lane > 0)
-            {
-                RectTransform separator = CreateRect("Lane Separator " + lane, trackRect);
-                separator.anchorMin = new Vector2(lane / (float)LaneKeys.Length, 0f);
-                separator.anchorMax = new Vector2(lane / (float)LaneKeys.Length, 1f);
-                separator.sizeDelta = new Vector2(2f, 0f);
-                separator.anchoredPosition = Vector2.zero;
-                Image separatorImage = separator.gameObject.AddComponent<Image>();
-                separatorImage.color = new Color32(134, 204, 231, 76);
-                separatorImage.raycastTarget = false;
-            }
-        }
-
-        RectTransform topTrim = CreateRect("Top Track Trim", trackRect);
-        SetCenteredRect(topTrim, new Vector2(trackWidth - 18f, 3f), new Vector2(0f, trackHeight * 0.5f - 8f));
-        Image topTrimImage = topTrim.gameObject.AddComponent<Image>();
-        topTrimImage.color = new Color32(255, 219, 130, 230);
-        topTrimImage.raycastTarget = false;
-
-        RectTransform judgeRect = CreateRect("Judgement Line", trackRect);
-        SetCenteredRect(judgeRect, new Vector2(trackWidth - 14f, 12f), new Vector2(0f, judgeY));
-        judgeLineImage = judgeRect.gameObject.AddComponent<Image>();
-        judgeLineImage.sprite = GetUiSprite();
-        judgeLineImage.type = Image.Type.Sliced;
-        judgeLineImage.color = lineBaseColor;
-        judgeLineImage.raycastTarget = false;
-
-        Outline judgeOutline = judgeRect.gameObject.AddComponent<Outline>();
-        judgeOutline.effectColor = new Color32(76, 223, 255, 180);
-        judgeOutline.effectDistance = new Vector2(0f, -5f);
-
-        for (int lane = 0; lane < LaneKeys.Length; lane++)
-        {
-            float x = -trackWidth * 0.5f + laneWidth * (lane + 0.5f);
-            TMP_Text keyLabel = CreateText("Lane Key " + lane, trackRect, new Vector2(x, -trackHeight * 0.5f + 30f), new Vector2(laneWidth, 34f), 22f);
-            keyLabel.text = LaneKeys[lane].ToString();
-            keyLabel.fontStyle = FontStyles.Bold;
-            keyLabel.color = new Color32(224, 242, 255, 230);
-
-            RectTransform laneMarker = CreateRect("Lane Marker " + lane, trackRect);
-            SetCenteredRect(laneMarker, new Vector2(9f, 9f), new Vector2(x, -trackHeight * 0.5f + 58f));
-            Image marker = laneMarker.gameObject.AddComponent<Image>();
-            marker.sprite = GetCircleSprite();
-            marker.color = GetLaneColor(lane);
-            marker.raycastTarget = false;
-        }
+        stageVisuals = new Stage2DVisuals(canvasRect, trackWidth, trackHeight, spawnY, judgeY, LaneKeys);
+        trackRect = stageVisuals.Track;
     }
 
     private void CreateHud()
     {
-        songInfoText = CreateText("Song Info", canvasRect, Vector2.zero, new Vector2(500f, 70f), 26f);
-        songInfoText.rectTransform.anchorMin = new Vector2(0f, 1f);
-        songInfoText.rectTransform.anchorMax = new Vector2(0f, 1f);
-        songInfoText.rectTransform.pivot = new Vector2(0f, 1f);
-        songInfoText.rectTransform.anchoredPosition = new Vector2(42f, -42f);
-        songInfoText.alignment = TextAlignmentOptions.TopLeft;
-        RhythmUITheme.StyleText(songInfoText, 23f, RhythmUITheme.Text, true);
+        stageHud = new StageHud(canvasRect, trackRect, spawnY, judgeY);
 
-        scoreText = CreateText("Score", trackRect, new Vector2(-trackWidth * 0.5f + 22f, trackHeight * 0.5f - 45f), new Vector2(210f, 38f), 21f);
-        scoreText.rectTransform.pivot = new Vector2(0f, 0.5f);
-        scoreText.alignment = TextAlignmentOptions.Left;
-        scoreText.text = "Score: 0";
-        RhythmUITheme.StyleText(scoreText, 23f, RhythmUITheme.Text, true);
+        leadInText = CreateText("Lead In", trackRect, new Vector2(0f, trackHeight * 0.5f - 29f),
+            new Vector2(150f, 43f), 32f);
+        RhythmUITheme.StyleText(leadInText, 31f, RhythmUITheme.Gold, true);
 
-        comboText = CreateText("Combo", trackRect, new Vector2(trackWidth * 0.5f - 22f, trackHeight * 0.5f - 45f), new Vector2(210f, 38f), 21f);
-        comboText.rectTransform.pivot = new Vector2(1f, 0.5f);
-        comboText.alignment = TextAlignmentOptions.Right;
-        comboText.text = "";
-        RhythmUITheme.StyleText(comboText, 23f, RhythmUITheme.Gold, true);
-
-        judgementText = CreateText("Judgement", trackRect, new Vector2(0f, judgeY + 64f), new Vector2(trackWidth - 80f, 58f), 36f);
-        judgementText.fontStyle = FontStyles.Bold;
-        judgementText.alignment = TextAlignmentOptions.Center;
-        judgementText.text = "";
-        judgementText.color = Color.white;
-
-        leadInText = CreateText("Lead In", trackRect, new Vector2(0f, trackHeight * 0.5f - 93f), new Vector2(150f, 42f), 32f);
-        leadInText.fontStyle = FontStyles.Bold;
-        leadInText.alignment = TextAlignmentOptions.Center;
-        RhythmUITheme.StyleText(leadInText, 36f, RhythmUITheme.Gold, true);
-        leadInText.text = "";
-
-        Button pauseButton = CreateButton("Pause Button", canvasRect, new Vector2(-42f, -44f), new Vector2(104f, 48f), "暂停", new Color32(9, 35, 57, 220), 20f, PauseGame);
+        Button pauseButton = CreateButton("Pause Button", canvasRect, Vector2.zero, new Vector2(106f, 44f),
+            "暂停", RhythmUITheme.PanelRaised, 19f, PauseGame);
         RectTransform pauseRect = pauseButton.GetComponent<RectTransform>();
-        pauseRect.anchorMin = new Vector2(1f, 1f);
-        pauseRect.anchorMax = new Vector2(1f, 1f);
-        pauseRect.pivot = new Vector2(1f, 1f);
+        pauseRect.anchorMin = pauseRect.anchorMax = pauseRect.pivot = new Vector2(1f, 1f);
+        pauseRect.anchoredPosition = new Vector2(-24f, -185f);
     }
 
     private void CreateBackgroundSparkles()
@@ -427,7 +357,7 @@ public class Rhythm2DGameManager : MonoBehaviour
         pauseNoteSpeedLabel = CreateText("Pause Note Speed Label", cardRect, new Vector2(0f, 204f), new Vector2(500f, 34f), 20f);
         pauseNoteSpeedLabel.alignment = TextAlignmentOptions.Center;
         pauseNoteSpeedLabel.color = new Color32(196, 224, 242, 255);
-        pauseNoteSpeedSlider = CreatePauseNoteSpeedSlider(cardRect);
+        pauseNoteSpeedSlider = CreatePauseSlider(cardRect, "Pause Note Speed Slider", 165f, NoteScrollSpeed.Min, NoteScrollSpeed.Max);
         pauseNoteSpeedSlider.onValueChanged.AddListener(OnPauseNoteSpeedChanged);
 
         CreateButton("Resume Button", cardRect, new Vector2(0f, 95f), new Vector2(390f, 62f), "继续", new Color32(17, 147, 174, 255), 25f, ResumeGame);
@@ -435,14 +365,25 @@ public class Rhythm2DGameManager : MonoBehaviour
         CreateButton("Pause Select Button", cardRect, new Vector2(0f, -67f), new Vector2(390f, 62f), "返回选曲", new Color32(85, 52, 83, 255), 25f, ReturnToSongSelect);
         CreateButton("Pause Menu Button", cardRect, new Vector2(0f, -148f), new Vector2(390f, 62f), "返回主菜单", new Color32(84, 41, 51, 255), 25f, ReturnToMainMenu);
 
+        pauseOffsetLabel = CreateText("Pause Offset Label", cardRect, new Vector2(0f, -215f), new Vector2(500f, 30f), 19f);
+        pauseOffsetLabel.color = new Color32(196, 224, 242, 255);
+        pauseOffsetSlider = CreatePauseSlider(cardRect, "Pause Offset Slider", -252f,
+            RhythmTiming.MinOffsetMs, RhythmTiming.MaxOffsetMs);
+        pauseOffsetSlider.wholeNumbers = true;
+        pauseOffsetSlider.onValueChanged.AddListener(value =>
+        {
+            inputOffsetSeconds = value / 1000f;
+            RhythmTiming.SaveOffset(value);
+            UpdatePauseOffsetLabel(value);
+        });
         pausePanel.SetActive(false);
     }
 
-    private Slider CreatePauseNoteSpeedSlider(Transform parent)
+    private Slider CreatePauseSlider(Transform parent, string name, float y, float min, float max)
     {
-        GameObject sliderObject = CreateUiObject("Pause Note Speed Slider", parent, typeof(Image), typeof(Slider));
+        GameObject sliderObject = CreateUiObject(name, parent, typeof(Image), typeof(Slider));
         RectTransform sliderRect = sliderObject.GetComponent<RectTransform>();
-        SetCenteredRect(sliderRect, new Vector2(440f, 28f), new Vector2(0f, 165f));
+        SetCenteredRect(sliderRect, new Vector2(440f, 28f), new Vector2(0f, y));
 
         Image trackImage = sliderObject.GetComponent<Image>();
         trackImage.color = new Color32(31, 47, 70, 255);
@@ -450,8 +391,8 @@ public class Rhythm2DGameManager : MonoBehaviour
         trackImage.type = Image.Type.Sliced;
 
         Slider slider = sliderObject.GetComponent<Slider>();
-        slider.minValue = MinNoteSpeed;
-        slider.maxValue = MaxNoteSpeed;
+        slider.minValue = min;
+        slider.maxValue = max;
         slider.wholeNumbers = false;
         slider.direction = Slider.Direction.LeftToRight;
 
@@ -489,26 +430,19 @@ public class Rhythm2DGameManager : MonoBehaviour
         slider.fillRect = fillRect;
         slider.handleRect = handleRect;
         slider.targetGraphic = handleImage;
-        slider.SetValueWithoutNotify(noteSpeed);
-        UpdatePauseNoteSpeedLabel(noteSpeed);
         return slider;
+    }
+
+    private void UpdatePauseOffsetLabel(float milliseconds)
+    {
+        pauseOffsetLabel.text = $"判定偏移  {milliseconds:+0;-0;0} ms";
     }
 
     private void OnPauseNoteSpeedChanged(float value)
     {
-        noteSpeed = Mathf.Clamp(value, MinNoteSpeed, MaxNoteSpeed);
-        float chartTravelTime = chartData != null && chartData.spawnAheadTime > 0f
-            ? chartData.spawnAheadTime
-            : 2.5f;
-        fallDuration = Mathf.Clamp(chartTravelTime * 8f / noteSpeed, 0.65f, 4f);
-        if (!musicStarted)
-        {
-            float firstNoteTime = chartNotes.Count > 0 ? chartNotes[0].time : 0f;
-            leadInDuration = Mathf.Max(0f, fallDuration - firstNoteTime);
-            currentSongTime = leadInElapsed - leadInDuration;
-        }
-        PlayerPrefs.SetFloat(NoteSpeedKey, noteSpeed);
-        PlayerPrefs.Save();
+        noteSpeed = NoteScrollSpeed.Clamp(value);
+        fallDuration = NoteScrollSpeed.TravelTime(noteSpeed);
+        NoteScrollSpeed.Save(noteSpeed);
         UpdatePauseNoteSpeedLabel(noteSpeed);
     }
 
@@ -516,26 +450,28 @@ public class Rhythm2DGameManager : MonoBehaviour
     {
         if (pauseNoteSpeedLabel != null)
         {
-            pauseNoteSpeedLabel.text = $"音符流速  {value:F1}  ·  越大越快";
+            pauseNoteSpeedLabel.text = "音符流速  " + NoteScrollSpeed.Label(value);
         }
     }
 
     private void CreateResultPanel()
     {
         resultPanel = CreateOverlay("Result Overlay", out RectTransform cardRect);
-        SetCenteredRect(cardRect, new Vector2(780f, 600f), Vector2.zero);
+        SetCenteredRect(cardRect, new Vector2(780f, 750f), Vector2.zero);
         SetPanelImage(cardRect.gameObject, new Color32(6, 18, 39, 250), new Color32(255, 209, 119, 220));
 
-        resultTitleText = CreateText("Result Title", cardRect, new Vector2(0f, 228f), new Vector2(680f, 70f), 48f);
+        resultTitleText = CreateText("Result Title", cardRect, new Vector2(0f, 285f), new Vector2(680f, 70f), 48f);
         resultTitleText.alignment = TextAlignmentOptions.Center;
         RhythmUITheme.StyleText(resultTitleText, 46f, RhythmUITheme.Gold, true);
 
-        resultDetailsText = CreateText("Result Details", cardRect, new Vector2(0f, 70f), new Vector2(690f, 250f), 25f);
+        resultDetailsText = CreateText("Result Details", cardRect, new Vector2(0f, 132f), new Vector2(690f, 206f), 25f);
         resultDetailsText.alignment = TextAlignmentOptions.Center;
         RhythmUITheme.StyleText(resultDetailsText, 24f, RhythmUITheme.Text);
+        resultTimingView = new TimingResultsView(cardRect, new Vector2(0f, -112f), resultTitleText.font);
 
-        CreateButton("Result Retry Button", cardRect, new Vector2(-165f, -225f), new Vector2(250f, 68f), "再玩一次", new Color32(17, 147, 174, 255), 24f, RetryGame);
-        CreateButton("Result Select Button", cardRect, new Vector2(165f, -225f), new Vector2(250f, 68f), "返回选曲", new Color32(35, 69, 105, 255), 24f, ReturnToSongSelect);
+        mistakePracticeView = new MistakePracticeView(cardRect, resultTitleText.font, RetryGame);
+        resultRetry = (RectTransform)CreateButton("Result Retry Button", cardRect, new Vector2(-165f, -282f), new Vector2(250f, 60f), "再玩一次", new Color32(17, 147, 174, 255), 24f, RetryGame).transform;
+        resultSelect = (RectTransform)CreateButton("Result Select Button", cardRect, new Vector2(165f, -282f), new Vector2(250f, 60f), "返回选曲", new Color32(35, 69, 105, 255), 24f, ReturnToSongSelect).transform;
 
         resultPanel.SetActive(false);
     }
@@ -561,7 +497,7 @@ public class Rhythm2DGameManager : MonoBehaviour
             return;
         }
 
-        chartData = JsonUtility.FromJson<ChartJsonData>(SelectedSongData.Instance.selectedChart.text);
+        chartData = ChartJsonData.Read(SelectedSongData.Instance.selectedChart);
         if (chartData == null)
         {
             return;
@@ -573,6 +509,8 @@ public class Rhythm2DGameManager : MonoBehaviour
         }
 
         chartData.notes.RemoveAll(note => note == null || note.lane < 0 || note.lane >= LaneKeys.Length);
+        if (practiceRun != null)
+            chartData.notes.RemoveAll(note => !practiceRun.Options.Contains(note));
         chartData.notes.Sort((first, second) => first.time.CompareTo(second.time));
         chartNotes.AddRange(chartData.notes);
         lastNoteTime = chartNotes.Count > 0 ? chartNotes[chartNotes.Count - 1].time : 0f;
@@ -591,13 +529,12 @@ public class Rhythm2DGameManager : MonoBehaviour
             musicSource.clip = selectedSong.audioClip;
         }
 
-        if (songInfoText != null)
-        {
-            string title = selectedSong != null ? selectedSong.title : "未知曲目";
-            string difficulty = SelectedSongData.Instance.selectedDifficulty;
-            int level = chartData != null ? chartData.level : 0;
-            songInfoText.text = $"{title}   ·   {difficulty} Lv.{level}\n垂直 2D 轨道";
-        }
+        string title = selectedSong != null ? selectedSong.title : "未知曲目";
+        string difficulty = SelectedSongData.Instance.selectedDifficulty;
+        if (chartData != null && chartData.level > 0)
+            difficulty += $" Lv.{chartData.level}";
+        stageHud.SetSong(title, difficulty, chartData != null ? chartData.bpm : 0f, false);
+        stageHud.SetChartNoteCount(chartNotes.Count);
     }
 
     private void SetupScoreManager()
@@ -608,90 +545,66 @@ public class Rhythm2DGameManager : MonoBehaviour
             scoreManager = gameObject.AddComponent<ScoreManager>();
         }
 
-        scoreManager.scoreText = scoreText;
-        scoreManager.comboText = comboText;
         scoreManager.ResetScore();
     }
 
     private void BeginRun()
     {
-        noteSpeed = Mathf.Clamp(PlayerPrefs.GetFloat(NoteSpeedKey, 8f), MinNoteSpeed, MaxNoteSpeed);
-        float chartTravelTime = chartData.spawnAheadTime > 0f ? chartData.spawnAheadTime : 2.5f;
-        fallDuration = Mathf.Clamp(chartTravelTime * 8f / noteSpeed, 0.65f, 4f);
+        noteSpeed = NoteScrollSpeed.Read();
+        fallDuration = NoteScrollSpeed.TravelTime(noteSpeed);
         if (pauseNoteSpeedSlider != null)
         {
             pauseNoteSpeedSlider.SetValueWithoutNotify(noteSpeed);
             UpdatePauseNoteSpeedLabel(noteSpeed);
         }
-        inputOffsetSeconds = PlayerPrefs.GetFloat(InputOffsetKey, 0f) / 1000f;
+        inputOffsetSeconds = RhythmTiming.ReadOffset() / 1000f;
 
         float firstNoteTime = chartNotes.Count > 0 ? chartNotes[0].time : 0f;
-        leadInDuration = Mathf.Max(0f, fallDuration - firstNoteTime);
-        leadInElapsed = 0f;
-        currentSongTime = -leadInDuration;
-        musicStarted = false;
+        NoteSkins.SpriteFor(NoteSkins.Selected);
+        if (practiceRun != null)
+            StartPracticeRound();
+        else
+            playback.Start(musicSource, musicSource.clip, Mathf.Max(0.75f, fallDuration - firstNoteTime));
+        currentSongTime = (float)playback.Time;
         nextNoteIndex = 0;
         isPaused = false;
         isFinished = false;
+        stageHud.SetFeedbackVisible(true);
+        stageHud.Refresh(scoreManager, currentSongTime, (float)playback.Duration);
 
-        if (leadInDuration <= 0f)
-        {
-            StartMusic();
-        }
+    }
+
+    private void StartPracticeRound()
+    {
+        while (activeNotes.Count > 0)
+            RemoveNoteAt(activeNotes.Count - 1);
+        nextNoteIndex = 0;
+        scoreManager?.ResetRoundScore();
+        stageHud.ClearJudgement();
+        stageVisuals.Reset();
+        System.Array.Clear(pressStrength, 0, pressStrength.Length);
+        float first = chartNotes.Count > 0 ? chartNotes[0].time : practiceRun.Options.Start;
+        practiceRun.Start(playback, musicSource, musicSource.clip, fallDuration, first);
+        practiceHud?.Refresh(practiceRun, practiceRun.Options.Start);
     }
 
     private void UpdateSongClock()
     {
-        if (!musicStarted)
-        {
-            leadInElapsed += Time.unscaledDeltaTime;
-            currentSongTime = leadInElapsed - leadInDuration;
-
-            if (leadInText != null)
-            {
-                float remaining = Mathf.Max(0f, leadInDuration - leadInElapsed);
-                leadInText.text = remaining > 0.75f ? Mathf.CeilToInt(remaining).ToString() : "GO";
-                leadInText.enabled = leadInDuration > 0.25f;
-            }
-
-            if (leadInElapsed >= leadInDuration)
-            {
-                StartMusic();
-                currentSongTime = 0f;
-            }
-
-            return;
-        }
-
+        currentSongTime = (float)playback.Time;
         if (leadInText != null)
         {
-            leadInText.enabled = false;
+            float remaining = practiceRun != null
+                ? (practiceRun.Options.Start - currentSongTime) / practiceRun.Options.Speed : -currentSongTime;
+            leadInText.enabled = remaining > 0f && !playback.IsResumeApproach;
+            if (leadInText.enabled)
+                leadInText.text = remaining > 0.65f ? Mathf.CeilToInt(remaining).ToString() : "GO";
         }
-
-        currentSongTime = musicSource != null ? musicSource.time : currentSongTime + Time.unscaledDeltaTime;
-        if (musicSource != null && !musicSource.isPlaying && musicSource.clip != null &&
-            musicSource.time >= musicSource.clip.length - 0.08f)
-        {
-            currentSongTime = Mathf.Max(currentSongTime, lastNoteTime + BadWindow + 0.05f);
-        }
-    }
-
-    private void StartMusic()
-    {
-        if (musicSource == null || musicSource.clip == null)
-        {
-            return;
-        }
-
-        musicStarted = true;
-        musicSource.time = 0f;
-        musicSource.Play();
     }
 
     private void SpawnDueNotes()
     {
         while (nextNoteIndex < chartNotes.Count &&
-               currentSongTime >= chartNotes[nextNoteIndex].time - fallDuration)
+               currentSongTime + inputOffsetSeconds * PlaybackSpeed >= chartNotes[nextNoteIndex].time - fallDuration)
         {
             SpawnNote(chartNotes[nextNoteIndex]);
             nextNoteIndex++;
@@ -709,26 +622,14 @@ public class Rhythm2DGameManager : MonoBehaviour
         SetCenteredRect(noteRect, new Vector2(noteWidth, noteHeight), new Vector2(centerX, spawnY));
 
         Image noteImage = noteRect.gameObject.AddComponent<Image>();
-        noteImage.sprite = GetUiSprite();
-        noteImage.type = Image.Type.Sliced;
-        noteImage.color = GetWeightColor(data.GetWeightType());
+        noteImage.sprite = NoteSkins.SpriteFor(NoteSkins.Selected);
+        noteImage.color = RhythmFeedback.WeightColor(data.GetWeightType());
         noteImage.raycastTarget = false;
 
         Outline outline = noteRect.gameObject.AddComponent<Outline>();
         outline.effectColor = Color.Lerp(noteImage.color, Color.white, 0.28f);
         outline.effectDistance = new Vector2(2f, -2f);
         outline.useGraphicAlpha = true;
-
-        RectTransform glossRect = CreateRect("Note Gloss", noteRect);
-        glossRect.anchorMin = new Vector2(0.08f, 0.52f);
-        glossRect.anchorMax = new Vector2(0.92f, 0.78f);
-        glossRect.offsetMin = Vector2.zero;
-        glossRect.offsetMax = Vector2.zero;
-        Image glossImage = glossRect.gameObject.AddComponent<Image>();
-        glossImage.sprite = GetUiSprite();
-        glossImage.type = Image.Type.Sliced;
-        glossImage.color = new Color(1f, 1f, 1f, 0.30f);
-        glossImage.raycastTarget = false;
 
         activeNotes.Add(new NoteView
         {
@@ -741,23 +642,32 @@ public class Rhythm2DGameManager : MonoBehaviour
 
     private void UpdateNotes()
     {
-        float judgementTime = currentSongTime + inputOffsetSeconds;
+        float speed = PlaybackSpeed;
+        float judgementTime = currentSongTime + inputOffsetSeconds * speed;
+        float songWindow = BadWindow * speed;
 
         for (int i = activeNotes.Count - 1; i >= 0; i--)
         {
             NoteView note = activeNotes[i];
-            float progress = Mathf.Clamp01((currentSongTime - note.spawnTime) / note.travelDuration);
+            if (!note.rect.gameObject.activeSelf)
+            {
+                if (playback.IsResumeApproach && judgementTime < note.spawnTime)
+                    continue;
+                note.rect.gameObject.SetActive(true);
+            }
+            float progress = Mathf.Clamp01((judgementTime - note.spawnTime) / note.travelDuration);
             Vector2 position = note.rect.anchoredPosition;
             position.y = Mathf.Lerp(spawnY, judgeY, progress);
             note.rect.anchoredPosition = position;
 
-            float proximity = 1f - Mathf.Clamp01(Mathf.Abs(judgementTime - note.data.time) / BadWindow);
+            float proximity = 1f - Mathf.Clamp01(Mathf.Abs(judgementTime - note.data.time) / songWindow);
             float scale = 1f + proximity * 0.07f;
             note.rect.localScale = new Vector3(scale, scale, 1f);
 
-            if (judgementTime > note.data.time + BadWindow)
+            if (!playback.IsResumeApproach && judgementTime > note.data.time + songWindow)
             {
-                ApplyJudgement(JudgeResult.Miss);
+                stageVisuals.Hit(note.data.lane, JudgeResult.Miss);
+                ApplyJudgement(JudgeResult.Miss, note.data.time);
                 RemoveNoteAt(i);
             }
         }
@@ -769,14 +679,20 @@ public class Rhythm2DGameManager : MonoBehaviour
         {
             if (Input.GetKeyDown(LaneKeys[lane]))
             {
-                TryHitLane(lane);
+                pressStrength[lane] = 0.55f;
+                if (!playback.IsResumeApproach)
+                    TryHitLane(lane);
             }
+            float pulse = pressStrength[lane];
+            stageVisuals.SetLane(lane, pulse, Input.GetKey(LaneKeys[lane]));
+            pressStrength[lane] = Mathf.MoveTowards(pulse, 0f, Time.unscaledDeltaTime * 7f);
         }
     }
 
     private void TryHitLane(int lane)
     {
-        float judgementTime = currentSongTime + inputOffsetSeconds;
+        float speed = PlaybackSpeed;
+        float judgementTime = currentSongTime + inputOffsetSeconds * speed;
         int nearestIndex = -1;
         float nearestDifference = float.MaxValue;
 
@@ -788,7 +704,7 @@ public class Rhythm2DGameManager : MonoBehaviour
                 continue;
             }
 
-            float difference = Mathf.Abs(judgementTime - note.data.time);
+            float difference = Mathf.Abs(judgementTime - note.data.time) / speed;
             if (difference <= BadWindow && difference < nearestDifference)
             {
                 nearestDifference = difference;
@@ -801,78 +717,28 @@ public class Rhythm2DGameManager : MonoBehaviour
             return;
         }
 
-        NoteData hitNote = activeNotes[nearestIndex].data;
         JudgeResult result = nearestDifference <= PerfectWindow
             ? JudgeResult.Perfect
             : nearestDifference <= GoodWindow
                 ? JudgeResult.Good
                 : JudgeResult.Bad;
 
-        ApplyJudgement(result);
-        lineFlashTimer = 0.12f;
+        float hitTime = activeNotes[nearestIndex].data.time;
+        float delta = (judgementTime - hitTime) / speed;
+        ApplyJudgement(result, hitTime, delta);
+        pressStrength[lane] = result == JudgeResult.Perfect ? 1f : result == JudgeResult.Good ? 0.82f : 0.62f;
+        stageVisuals.Hit(lane, result, delta);
         RemoveNoteAt(nearestIndex);
     }
 
-    private void ApplyJudgement(JudgeResult result)
+    private void ApplyJudgement(JudgeResult result, float noteTime, float delta = 0f)
     {
         if (scoreManager != null)
         {
-            scoreManager.ApplyJudgeResult(result);
+            scoreManager.ApplyTimedJudgement(result, delta, noteTime);
         }
-
-        if (judgementText == null)
-        {
-            return;
-        }
-
-        judgementText.text = result.ToString().ToUpperInvariant();
-        judgementText.color = result == JudgeResult.Perfect
-            ? new Color32(111, 237, 255, 255)
-            : result == JudgeResult.Good
-                ? new Color32(155, 242, 198, 255)
-                : result == JudgeResult.Bad
-                    ? new Color32(255, 198, 119, 255)
-                    : new Color32(255, 103, 130, 255);
-
-        judgementText.rectTransform.localScale = Vector3.one * 1.08f;
-        judgementTimer = 0.34f;
-    }
-
-    private void UpdateJudgementFeedback()
-    {
-        if (judgementTimer > 0f)
-        {
-            judgementTimer -= Time.unscaledDeltaTime;
-            if (judgementText != null)
-            {
-                float alpha = Mathf.Clamp01(judgementTimer / 0.34f);
-                Color color = judgementText.color;
-                color.a = alpha;
-                judgementText.color = color;
-                judgementText.rectTransform.localScale = Vector3.Lerp(
-                    judgementText.rectTransform.localScale,
-                    Vector3.one,
-                    Time.unscaledDeltaTime * 9f
-                );
-            }
-        }
-        else if (judgementText != null)
-        {
-            judgementText.text = "";
-        }
-
-        if (judgeLineImage != null)
-        {
-            if (lineFlashTimer > 0f)
-            {
-                lineFlashTimer -= Time.unscaledDeltaTime;
-                judgeLineImage.color = Color.Lerp(lineBaseColor, lineFlashColor, lineFlashTimer / 0.12f);
-            }
-            else
-            {
-                judgeLineImage.color = lineBaseColor;
-            }
-        }
+        RhythmFeedback.PlayHit(hitAudio, result);
+        stageHud.ShowJudgement(result, delta);
     }
 
     private void UpdateBackgroundSparkles()
@@ -904,8 +770,22 @@ public class Rhythm2DGameManager : MonoBehaviour
 
     private void UpdateRunCompletion()
     {
+        if (practiceRun != null)
+        {
+            practiceHud?.Refresh(practiceRun, currentSongTime);
+            if (!practiceRun.UpdateEnd(currentSongTime, playback) ||
+                nextNoteIndex < chartNotes.Count || activeNotes.Count > 0)
+                return;
+
+            practiceRun.CompleteRound(scoreManager);
+            if (practiceRun.Options.Loop)
+                StartPracticeRound();
+            else
+                FinishRun();
+            return;
+        }
         if (nextNoteIndex >= chartNotes.Count && activeNotes.Count == 0 &&
-            currentSongTime > lastNoteTime + BadWindow + 0.25f)
+            currentSongTime > System.Math.Max(playback.Duration, lastNoteTime) + 0.25d)
         {
             FinishRun();
         }
@@ -919,18 +799,20 @@ public class Rhythm2DGameManager : MonoBehaviour
         }
 
         isFinished = true;
+        stageHud.SetFeedbackVisible(false);
+        practiceHud?.SetVisible(false);
         if (musicSource != null)
         {
             musicSource.Stop();
         }
 
-        if (scoreManager != null)
+        if (scoreManager != null && practiceRun == null)
         {
             string songId = selectedSong != null ? selectedSong.songId : chartData.songId;
             string difficulty = SelectedSongData.Instance != null
                 ? SelectedSongData.Instance.selectedDifficulty
                 : chartData.difficulty;
-            scoreManager.FinalizeRun(songId + "_Vertical2D", difficulty);
+            scoreManager.FinalizeRun(songId + "_Vertical2D", difficulty, chartData.recordRevision);
         }
 
         UpdateResultPanel();
@@ -939,6 +821,12 @@ public class Rhythm2DGameManager : MonoBehaviour
 
     private void UpdateResultPanel()
     {
+        resultTimingView?.Show(scoreManager != null ? scoreManager.Timing : null);
+        if (mistakePracticeView.Show(scoreManager?.Mistakes, (float)playback.Duration, practiceRun?.Options))
+        {
+            resultRetry.anchoredPosition = new Vector2(resultRetry.anchoredPosition.x, -332f);
+            resultSelect.anchoredPosition = new Vector2(resultSelect.anchoredPosition.x, -332f);
+        }
         if (scoreManager == null)
         {
             resultTitleText.text = "演奏结束";
@@ -947,7 +835,7 @@ public class Rhythm2DGameManager : MonoBehaviour
         }
 
         string grade = scoreManager.GetGrade();
-        resultTitleText.text = grade + " 评级";
+        resultTitleText.text = practiceRun != null ? "练习结算" : grade + " 评级";
         resultTitleText.color = grade == "S"
             ? new Color32(255, 224, 126, 255)
             : grade == "A"
@@ -956,11 +844,12 @@ public class Rhythm2DGameManager : MonoBehaviour
 
         resultDetailsText.text =
             $"{selectedSong.title} · {SelectedSongData.Instance.selectedDifficulty}\n" +
-            $"得分  {scoreManager.score:N0}     准确率  {scoreManager.GetAccuracy():F1}%\n\n" +
+            $"得分  {scoreManager.score:N0}     准确率  {scoreManager.GetAccuracy():F1}%\n" +
             $"最高连击  {scoreManager.maxCombo}\n" +
             $"PERFECT {scoreManager.perfectCount}    GOOD {scoreManager.goodCount}    " +
-            $"BAD {scoreManager.badCount}    MISS {scoreManager.missCount}\n\n" +
-            $"本曲最佳  {scoreManager.bestScore:N0} / 连击 {scoreManager.bestCombo}";
+            $"BAD {scoreManager.badCount}    MISS {scoreManager.missCount}\n" +
+            (practiceRun != null ? practiceRun.Summary :
+                $"本曲最佳  {scoreManager.bestScore:N0} / 连击 {scoreManager.bestCombo}");
     }
 
     private void PauseGame()
@@ -971,32 +860,48 @@ public class Rhythm2DGameManager : MonoBehaviour
         }
 
         isPaused = true;
-        if (musicSource != null && musicStarted)
-        {
-            musicSource.Pause();
-        }
+        practiceHud?.SetVisible(false);
+        playback.Pause();
+        stageVisuals.Reset();
+        stageHud.SetFeedbackVisible(false);
+        leadInText.enabled = false;
+        foreach (NoteView note in activeNotes)
+            note.rect.gameObject.SetActive(false);
 
         if (pauseNoteSpeedSlider != null)
         {
             pauseNoteSpeedSlider.SetValueWithoutNotify(noteSpeed);
             UpdatePauseNoteSpeedLabel(noteSpeed);
         }
+        pauseOffsetSlider.SetValueWithoutNotify(inputOffsetSeconds * 1000f);
+        UpdatePauseOffsetLabel(inputOffsetSeconds * 1000f);
         pausePanel.SetActive(true);
     }
 
     private void ResumeGame()
     {
-        if (!isPaused || isFinished)
+        if (!isPaused || isFinished || resumeAt > 0f)
         {
             return;
         }
 
-        isPaused = false;
         pausePanel.SetActive(false);
-        if (musicSource != null && musicStarted)
+        resumeAt = Time.unscaledTime + ResumeCountdownUI.ResumeSeconds;
+        leadInText.text = "3";
+        leadInText.enabled = true;
+    }
+
+    private void ResumeNotesFromTop()
+    {
+        float earliest = (float)playback.ResumeChartTime;
+        foreach (NoteView note in activeNotes)
         {
-            musicSource.UnPause();
+            earliest = Mathf.Min(earliest, note.data.time);
+            note.travelDuration = fallDuration;
+            note.spawnTime = note.data.time - fallDuration;
+            note.rect.anchoredPosition = new Vector2(note.rect.anchoredPosition.x, spawnY);
         }
+        playback.ResumeFromTop(fallDuration, earliest, inputOffsetSeconds);
     }
 
     private void RetryGame()
@@ -1037,10 +942,7 @@ public class Rhythm2DGameManager : MonoBehaviour
 
     private void ShowLoadError()
     {
-        if (songInfoText != null)
-        {
-            songInfoText.text = "无法读取所选歌曲或谱面";
-        }
+        stageHud.SetSong("无法读取所选歌曲或谱面", "—", 0f, false);
 
         if (resultTitleText != null)
         {
@@ -1100,12 +1002,6 @@ public class Rhythm2DGameManager : MonoBehaviour
         rect.pivot = new Vector2(0.5f, 0.5f);
         rect.anchoredPosition = position;
         rect.sizeDelta = size;
-
-        Image image = buttonObject.GetComponent<Image>();
-        image.sprite = GetUiSprite();
-        image.type = Image.Type.Sliced;
-        image.color = color;
-        image.raycastTarget = true;
 
         Button button = buttonObject.GetComponent<Button>();
         RhythmUITheme.StyleButton(button, color, Color.white);
@@ -1181,31 +1077,6 @@ public class Rhythm2DGameManager : MonoBehaviour
         rect.offsetMax = Vector2.zero;
     }
 
-    private static Sprite GetUiSprite()
-    {
-        if (uiSprite != null)
-        {
-            return uiSprite;
-        }
-
-        uiSprite = Resources.GetBuiltinResource<Sprite>("UI/Skin/UISprite.psd");
-        if (uiSprite != null)
-        {
-            return uiSprite;
-        }
-
-        Texture2D texture = new Texture2D(1, 1, TextureFormat.RGBA32, false)
-        {
-            name = "Vertical Rhythm UI Fallback",
-            hideFlags = HideFlags.HideAndDontSave
-        };
-        texture.SetPixel(0, 0, Color.white);
-        texture.Apply(false, true);
-        uiSprite = Sprite.Create(texture, new Rect(0f, 0f, 1f, 1f), new Vector2(0.5f, 0.5f), 100f);
-        uiSprite.hideFlags = HideFlags.HideAndDontSave;
-        return uiSprite;
-    }
-
     private static Sprite GetCircleSprite()
     {
         if (circleSprite != null)
@@ -1241,33 +1112,6 @@ public class Rhythm2DGameManager : MonoBehaviour
         circleSprite.name = "Vertical Rhythm Sparkle";
         circleSprite.hideFlags = HideFlags.HideAndDontSave;
         return circleSprite;
-    }
-
-    private static Color GetLaneColor(int lane)
-    {
-        Color[] colors =
-        {
-            new Color32(83, 216, 255, 255),
-            new Color32(255, 181, 102, 255),
-            new Color32(190, 153, 255, 255),
-            new Color32(106, 236, 195, 255)
-        };
-        return colors[lane % colors.Length];
-    }
-
-    private static Color GetWeightColor(WeightType weightType)
-    {
-        switch (weightType)
-        {
-            case WeightType.Heavy:
-                return new Color32(255, 87, 130, 255);
-            case WeightType.Light:
-                return new Color32(255, 209, 91, 255);
-            case WeightType.Stabilize:
-                return new Color32(77, 234, 193, 255);
-            default:
-                return new Color32(62, 203, 255, 255);
-        }
     }
 
     private static float GetNoteHeight(WeightType weightType)

@@ -1,4 +1,4 @@
-﻿using System.Collections.Generic;
+using System.Collections.Generic;
 using System.Collections;
 using TMPro;
 using UnityEngine;
@@ -52,6 +52,9 @@ public class SongSelectManager : MonoBehaviour
     };
 
     private readonly List<SongItemUI> spawnedSongItems = new List<SongItemUI>();
+    private readonly Dictionary<TextAsset, ChartJsonData> chartCache = new Dictionary<TextAsset, ChartJsonData>();
+    private readonly Button[] difficultyButtons = new Button[3];
+    private readonly TMP_Text[] difficultyLabels = new TMP_Text[3];
 
     private int selectedSongIndex = 0;
     private int selectedDifficultyIndex = 1;
@@ -59,6 +62,15 @@ public class SongSelectManager : MonoBehaviour
     private TextAsset selectedChart;
     private ChartJsonData selectedChartData;
     private Coroutine previewCoroutine;
+    private Coroutine workshopLoad;
+    private readonly Dictionary<SongConfig, WorkshopLibrary.Song> workshopSongs =
+        new Dictionary<SongConfig, WorkshopLibrary.Song>();
+    private SongConfig cachedWorkshopSong;
+    private SongConfig transferredWorkshopSong;
+    private TMP_Text workshopButtonLabel, libraryStatus;
+    private PracticeSetupView practiceSetup;
+    private Button showcaseButton;
+    private bool launching;
 
     private void Awake()
     {
@@ -67,20 +79,56 @@ public class SongSelectManager : MonoBehaviour
 
     private void Start()
     {
+        var workshopReturn = WorkshopNavigation.ReturnSelection;
+        WorkshopNavigation.ReturnSelection = default;
+        string previousSong = workshopReturn.songId ?? (SelectedSongData.Instance != null && SelectedSongData.Instance.selectedSong != null
+            ? SelectedSongData.Instance.selectedSong.songId : null);
+        string difficulty = workshopReturn.difficulty ?? (SelectedSongData.Instance != null
+            ? SelectedSongData.Instance.selectedDifficulty : null);
+        int previousDifficulty = System.Array.IndexOf(difficultyNames, difficulty);
+        if (previousDifficulty >= 0)
+            selectedDifficultyIndex = previousDifficulty;
+        if (SelectedSongData.Instance != null)
+        {
+            SelectedSongData.Instance.ClearWorkshopSelection();
+            SelectedSongData.Instance.Practice = null;
+        }
         RemoveDuplicateSongs();
+        RefreshWorkshopSongs();
         BuildSongList();
         CreateVertical2DStartButton();
         ApplySongSelectVisualStyle();
+        BuildDifficultyStrip();
+        SetupWorkshopEntry();
 
         if (songConfigs.Count > 0)
         {
-            SelectSong(0);
+            int index = Mathf.Max(0, songConfigs.FindIndex(song => song.songId == previousSong));
+            if (previousSong != null && workshopSongs.ContainsKey(songConfigs[index]) &&
+                GetChartByDifficultyIndex(songConfigs[index], selectedDifficultyIndex) == null)
+            {
+                for (int i = 0; i < difficultyNames.Length; i++)
+                    if (GetChartByDifficultyIndex(songConfigs[index], i) != null)
+                    {
+                        selectedDifficultyIndex = i;
+                        break;
+                    }
+            }
+            SelectSong(index);
+            ScrollToSong(index);
         }
         else
         {
             Debug.LogWarning("SongSelectManager 没有绑定任何 SongConfig");
             UpdateSongCountText();
+            UpdateDifficultyUI();
         }
+    }
+
+    private void Update()
+    {
+        if (practiceSetup != null && practiceSetup.IsOpen && Input.GetKeyDown(KeyCode.Escape))
+            practiceSetup.Close();
     }
 
     private void RemoveDuplicateSongs()
@@ -144,7 +192,7 @@ public class SongSelectManager : MonoBehaviour
         {
             if (spawnedSongItems[i] != null)
             {
-                Destroy(spawnedSongItems[i].gameObject);
+                spawnedSongItems[i].gameObject.SetActive(false);
             }
         }
 
@@ -163,7 +211,7 @@ public class SongSelectManager : MonoBehaviour
 
     public void SelectSong(int songIndex)
     {
-        if (songIndex < 0 || songIndex >= songConfigs.Count)
+        if (launching || (practiceSetup != null && practiceSetup.IsOpen) || songIndex < 0 || songIndex >= songConfigs.Count)
         {
             return;
         }
@@ -174,33 +222,223 @@ public class SongSelectManager : MonoBehaviour
         UpdateAllSongItems();
         UpdateSelectedSongDetailUI();
         UpdateDifficultyUI();
-        PlaySongPreview(GetSelectedSong());
+        UpdateWorkshopButton();
+        PreviewSelection();
+    }
+
+    private void RefreshWorkshopSongs()
+    {
+        StopWorkshopLoad();
+        StopSongPreview();
+        foreach (SongConfig config in workshopSongs.Keys)
+        {
+            songConfigs.Remove(config);
+            WorkshopLibrary.ReleaseConfig(config);
+        }
+        workshopSongs.Clear();
+        cachedWorkshopSong = null;
+        try
+        {
+            foreach (WorkshopLibrary.Song entry in WorkshopLibrary.ReadSongs())
+            {
+                SongConfig config = WorkshopLibrary.CreateConfig(entry, FindWorkshopSource(entry));
+                workshopSongs.Add(config, entry);
+                songConfigs.Add(config);
+            }
+        }
+        catch (System.IO.IOException exception)
+        {
+            Debug.LogWarning("无法读取本地工坊：" + exception.Message);
+        }
+        catch (System.UnauthorizedAccessException exception)
+        {
+            Debug.LogWarning("无法读取本地工坊：" + exception.Message);
+        }
+    }
+
+    private void SetupWorkshopEntry()
+    {
+        Canvas canvas = FindObjectOfType<Canvas>();
+        if (canvas == null)
+            return;
+        Transform entry = RhythmUITheme.FindDeep(canvas.transform, "SortButton");
+        Button button = entry != null ? entry.GetComponent<Button>() : null;
+        if (button == null)
+            return;
+        workshopButtonLabel = button.GetComponentInChildren<TMP_Text>(true);
+        Transform title = RhythmUITheme.FindDeep(canvas.transform, "ListTitleText");
+        libraryStatus = title != null ? title.GetComponent<TMP_Text>() : null;
+        button.onClick.AddListener(OpenWorkshop);
+        Button practiceButton = TimingPanelUi.ButtonAt(entry.parent, "分段练习", Vector2.zero,
+            new Vector2(146f, 50f), workshopButtonLabel != null ? workshopButtonLabel.font : null, OpenPractice);
+        RectTransform practiceRect = (RectTransform)practiceButton.transform;
+        practiceRect.anchorMin = practiceRect.anchorMax = new Vector2(1f, 0.5f);
+        practiceRect.anchoredPosition = new Vector2(-331f, 0f);
+
+        showcaseButton = TimingPanelUi.ButtonAt(entry.parent, "3D 重力招牌谱", Vector2.zero,
+            new Vector2(209f, 50f), workshopButtonLabel?.font,
+            () => StartSelectedGame(gameSceneName, showcase: true));
+        RhythmUITheme.StyleButton(showcaseButton, new Color32(56, 44, 56, 255), RhythmUITheme.Gold);
+        RectTransform showcaseRect = (RectTransform)showcaseButton.transform;
+        showcaseRect.anchorMin = showcaseRect.anchorMax = new Vector2(1f, 0.5f);
+        showcaseRect.anchoredPosition = new Vector2(-523f, 0f);
+        UpdateWorkshopButton();
+    }
+
+    private void OpenPractice()
+    {
+        if (launching || (practiceSetup != null && practiceSetup.IsOpen))
+            return;
+        SongConfig selected = GetSelectedSong();
+        if (selected == null || selectedChartData?.notes == null || selectedChartData.notes.Count == 0)
+        {
+            SetLibraryStatus("请先选择有谱面的难度");
+            return;
+        }
+        if (selected.audioClip == null)
+        {
+            if (workshopLoad == null)
+                PreviewSelection();
+            return;
+        }
+        if (practiceSetup == null)
+        {
+            Canvas canvas = FindObjectOfType<Canvas>();
+            if (canvas == null)
+                return;
+            practiceSetup = new PracticeSetupView(canvas.transform, workshopButtonLabel != null ? workshopButtonLabel.font : null,
+                (vertical2D, options) => StartSelectedGame(vertical2D ? vertical2DSceneName : gameSceneName, options));
+        }
+        practiceSetup.Open(selected, selectedChartData, difficultyNames[selectedDifficultyIndex]);
+    }
+
+    private void UpdateWorkshopButton()
+    {
+        SongConfig selected = GetSelectedSong();
+        if (showcaseButton != null)
+            showcaseButton.gameObject.SetActive(selected != null && selected.gravityShowcaseChart != null);
+        if (workshopButtonLabel != null)
+        {
+            workshopButtonLabel.text = selected != null && workshopSongs.ContainsKey(selected) ? "编辑谱面" : "玩家工坊";
+        }
+    }
+
+    private void OpenWorkshop()
+    {
+        if (launching)
+            return;
+        if (!Application.CanStreamedLevelBeLoaded(WorkshopNavigation.SceneName))
+        {
+            SetLibraryStatus("工坊场景未加入构建列表");
+            return;
+        }
+        launching = true;
+        StopWorkshopLoad();
+        StopSongPreview();
+        SongConfig selected = GetSelectedSong();
+        WorkshopNavigation.ReturnSelection = (selected != null ? selected.songId : null, difficultyNames[selectedDifficultyIndex]);
+        WorkshopLibrary.Song localSong = null;
+        if (selected != null)
+            workshopSongs.TryGetValue(selected, out localSong);
+        WorkshopNavigation.LocalSong = localSong;
+        WorkshopNavigation.SourceSong = localSong != null ? FindWorkshopSource(localSong) : selected;
+        WorkshopNavigation.SourceBpm = selectedChartData != null ? selectedChartData.bpm : 120f;
+        SceneManager.LoadScene(WorkshopNavigation.SceneName);
+    }
+
+    private SongConfig FindWorkshopSource(WorkshopLibrary.Song song)
+    {
+        if (!WorkshopLibrary.UsesBuiltInAudio(song))
+            return null;
+        return songConfigs.Find(config => config.songId == song.sourceSongId && !workshopSongs.ContainsKey(config));
+    }
+
+    private void ScrollToSong(int index)
+    {
+        if (index >= 0 && songListContent != null)
+        {
+            ScrollRect scroll = songListContent.GetComponentInParent<ScrollRect>();
+            if (scroll != null && songConfigs.Count > 1)
+            {
+                Canvas.ForceUpdateCanvases();
+                scroll.verticalNormalizedPosition = 1f - index / (float)(songConfigs.Count - 1);
+            }
+        }
+    }
+
+    private void PreviewSelection()
+    {
+        StopWorkshopLoad();
+        StopSongPreview();
+        SetLibraryStatus("全部歌曲");
+        SongConfig selected = GetSelectedSong();
+        if (cachedWorkshopSong != null && cachedWorkshopSong != selected)
+        {
+            if (cachedWorkshopSong.ownsRuntimeAudio)
+                Destroy(cachedWorkshopSong.audioClip);
+            cachedWorkshopSong.audioClip = null;
+            cachedWorkshopSong.ownsRuntimeAudio = false;
+            cachedWorkshopSong = null;
+        }
+        if (selected != null && selected.audioClip == null && workshopSongs.TryGetValue(selected, out WorkshopLibrary.Song entry))
+        {
+            if (WorkshopLibrary.UsesBuiltInAudio(entry))
+                SetLibraryStatus("找不到谱面关联的内置歌曲");
+            else
+                workshopLoad = StartCoroutine(LoadWorkshopSelection(selected, entry));
+        }
+        else
+            PlaySongPreview(selected);
+    }
+
+    private IEnumerator LoadWorkshopSelection(SongConfig selected, WorkshopLibrary.Song entry)
+    {
+        SetLibraryStatus("正在读取本地音频…");
+        yield return WorkshopLibrary.LoadAudio(WorkshopLibrary.AudioPath(entry), (clip, error) =>
+        {
+            if (clip == null)
+            {
+                SetLibraryStatus(error);
+                return;
+            }
+            selected.audioClip = clip;
+            selected.ownsRuntimeAudio = true;
+            cachedWorkshopSong = selected;
+            SetLibraryStatus("全部歌曲");
+            PlaySongPreview(selected);
+        });
+        workshopLoad = null;
+    }
+
+    private void StopWorkshopLoad()
+    {
+        if (workshopLoad == null)
+            return;
+        StopCoroutine(workshopLoad);
+        workshopLoad = null;
+    }
+
+    private void SetLibraryStatus(string value)
+    {
+        if (libraryStatus != null)
+            libraryStatus.text = value;
     }
 
     public void PreviousDifficulty()
     {
-        selectedDifficultyIndex--;
-
-        if (selectedDifficultyIndex < 0)
-        {
-            selectedDifficultyIndex = difficultyNames.Length - 1;
-        }
-
-        LoadSelectedChart();
-        UpdateAllSongItems();
-        UpdateSelectedSongDetailUI();
-        UpdateDifficultyUI();
+        SelectDifficulty((selectedDifficultyIndex + difficultyNames.Length - 1) % difficultyNames.Length);
     }
 
     public void NextDifficulty()
     {
-        selectedDifficultyIndex++;
+        SelectDifficulty((selectedDifficultyIndex + 1) % difficultyNames.Length);
+    }
 
-        if (selectedDifficultyIndex >= difficultyNames.Length)
-        {
-            selectedDifficultyIndex = 0;
-        }
-
+    private void SelectDifficulty(int index)
+    {
+        if (launching || (practiceSetup != null && practiceSetup.IsOpen) || index == selectedDifficultyIndex)
+            return;
+        selectedDifficultyIndex = index;
         LoadSelectedChart();
         UpdateAllSongItems();
         UpdateSelectedSongDetailUI();
@@ -266,9 +504,10 @@ public class SongSelectManager : MonoBehaviour
             return null;
         }
 
-        ChartJsonData chartData =
-            JsonUtility.FromJson<ChartJsonData>(chart.text);
-
+        if (chartCache.TryGetValue(chart, out ChartJsonData chartData))
+            return chartData;
+        chartData = ChartJsonData.Read(chart);
+        chartCache[chart] = chartData;
         return chartData;
     }
 
@@ -389,6 +628,19 @@ public class SongSelectManager : MonoBehaviour
 
     private void UpdateDifficultyUI()
     {
+        SongConfig selectedSong = GetSelectedSong();
+        for (int i = 0; i < difficultyButtons.Length; i++)
+        {
+            if (difficultyButtons[i] == null)
+                continue;
+            ChartJsonData data = LoadChartData(GetChartByDifficultyIndex(selectedSong, i));
+            difficultyLabels[i].text = difficultyNames[i] + "\n<size=74%>" +
+                (data == null ? "无谱面" : $"Lv.{data.level}") + "</size>";
+            bool active = i == selectedDifficultyIndex;
+            RhythmUITheme.StyleButton(difficultyButtons[i], active ? RhythmUITheme.Primary : RhythmUITheme.PanelRaised,
+                active ? RhythmUITheme.Ink : data != null ? RhythmUITheme.Text : RhythmUITheme.MutedText);
+        }
+
         if (difficultyNameText != null)
         {
             difficultyNameText.text = difficultyNames[selectedDifficultyIndex];
@@ -404,6 +656,49 @@ public class SongSelectManager : MonoBehaviour
             {
                 difficultyLevelText.text = "无谱面";
             }
+        }
+    }
+
+    private void BuildDifficultyStrip()
+    {
+        Canvas canvas = FindObjectOfType<Canvas>();
+        Transform bar = canvas != null ? RhythmUITheme.FindDeep(canvas.transform, "BottomBar") : null;
+        if (bar == null)
+            return;
+        foreach (string name in new[] { "PreviousDifficultyButton", "DifficultyDisplay", "NextDifficultyButton" })
+        {
+            Transform oldControl = bar.Find(name);
+            if (oldControl != null)
+                oldControl.gameObject.SetActive(false);
+        }
+
+        for (int i = 0; i < difficultyNames.Length; i++)
+        {
+            int index = i;
+            var entry = new GameObject("Chart " + difficultyNames[i], typeof(RectTransform), typeof(Image), typeof(Button));
+            entry.layer = bar.gameObject.layer;
+            RectTransform rect = (RectTransform)entry.transform;
+            rect.SetParent(bar, false);
+            rect.anchorMin = rect.anchorMax = new Vector2(0f, 0.5f);
+            rect.pivot = new Vector2(0f, 0.5f);
+            rect.anchoredPosition = new Vector2(23f + i * 185f, 0f);
+            rect.sizeDelta = new Vector2(172f, 72f);
+            var child = new GameObject("Chart Label", typeof(RectTransform), typeof(TextMeshProUGUI));
+            child.layer = entry.layer;
+            RectTransform labelRect = (RectTransform)child.transform;
+            labelRect.SetParent(rect, false);
+            labelRect.anchorMin = Vector2.zero;
+            labelRect.anchorMax = Vector2.one;
+            labelRect.offsetMin = new Vector2(7f, 4f);
+            labelRect.offsetMax = new Vector2(-7f, -4f);
+            TMP_Text label = child.GetComponent<TMP_Text>();
+            if (difficultyNameText != null)
+                label.font = difficultyNameText.font;
+            label.alignment = TextAlignmentOptions.Center;
+            RhythmUITheme.StyleText(label, 23f, RhythmUITheme.Text, true);
+            difficultyLabels[i] = label;
+            difficultyButtons[i] = entry.GetComponent<Button>();
+            difficultyButtons[i].onClick.AddListener(() => SelectDifficulty(index));
         }
     }
 
@@ -507,8 +802,10 @@ public class SongSelectManager : MonoBehaviour
         StartSelectedGame(vertical2DSceneName);
     }
 
-    private void StartSelectedGame(string targetSceneName)
+    private void StartSelectedGame(string targetSceneName, PracticeOptions practice = null, bool showcase = false)
     {
+        if (launching || (practiceSetup != null && practiceSetup.IsOpen))
+            return;
         SongConfig selectedSong = GetSelectedSong();
 
         if (selectedSong == null)
@@ -517,12 +814,21 @@ public class SongSelectManager : MonoBehaviour
             return;
         }
 
-        if (selectedChart == null)
+        TextAsset chart = showcase ? selectedSong.gravityShowcaseChart : selectedChart;
+        ChartJsonData showcaseData = showcase ? LoadChartData(chart) : null;
+        if (chart == null || (showcase && (showcaseData?.notes == null || showcaseData.notes.Count == 0)))
         {
-            Debug.LogError("无法开始游戏：当前难度没有谱面");
+            SetLibraryStatus("当前难度没有可演奏的谱面");
+            return;
+        }
+        if (selectedSong.audioClip == null)
+        {
+            if (workshopLoad == null)
+                PreviewSelection();
             return;
         }
 
+        launching = true;
         StopSongPreview();
 
         if (SelectedSongData.Instance == null)
@@ -531,11 +837,16 @@ public class SongSelectManager : MonoBehaviour
             dataObject.AddComponent<SelectedSongData>();
         }
 
+        bool custom = workshopSongs.ContainsKey(selectedSong);
+        if (custom)
+            transferredWorkshopSong = selectedSong;
         SelectedSongData.Instance.SetSelection(
             selectedSong,
-            selectedChart,
-            difficultyNames[selectedDifficultyIndex]
+            chart,
+            showcase ? showcaseData.difficulty : difficultyNames[selectedDifficultyIndex],
+            custom
         );
+        SelectedSongData.Instance.Practice = practice;
 
         SceneManager.LoadScene(targetSceneName);
     }
@@ -658,7 +969,7 @@ public class SongSelectManager : MonoBehaviour
         previewAudioSource.playOnAwake = false;
         previewAudioSource.loop = false;
         previewAudioSource.spatialBlend = 0f;
-        previewAudioSource.volume = previewVolume;
+        previewAudioSource.volume = previewVolume * GamePreferences.MusicVolume;
     }
 
     private void PlaySongPreview(SongConfig song)
@@ -695,11 +1006,11 @@ public class SongSelectManager : MonoBehaviour
         while (elapsed < fadeInDuration)
         {
             elapsed += Time.unscaledDeltaTime;
-            previewAudioSource.volume = previewVolume * Mathf.Clamp01(elapsed / fadeInDuration);
+            previewAudioSource.volume = previewVolume * GamePreferences.MusicVolume * Mathf.Clamp01(elapsed / fadeInDuration);
             yield return null;
         }
 
-        previewAudioSource.volume = previewVolume;
+        previewAudioSource.volume = previewVolume * GamePreferences.MusicVolume;
 
         float holdDuration = Mathf.Max(0f, previewLength - fadeInDuration - fadeOutDuration);
         if (holdDuration > 0f)
@@ -711,12 +1022,12 @@ public class SongSelectManager : MonoBehaviour
         while (elapsed < fadeOutDuration)
         {
             elapsed += Time.unscaledDeltaTime;
-            previewAudioSource.volume = previewVolume * (1f - Mathf.Clamp01(elapsed / fadeOutDuration));
+            previewAudioSource.volume = previewVolume * GamePreferences.MusicVolume * (1f - Mathf.Clamp01(elapsed / fadeOutDuration));
             yield return null;
         }
 
         previewAudioSource.Stop();
-        previewAudioSource.volume = previewVolume;
+        previewAudioSource.volume = previewVolume * GamePreferences.MusicVolume;
         previewCoroutine = null;
     }
 
@@ -732,12 +1043,16 @@ public class SongSelectManager : MonoBehaviour
         {
             previewAudioSource.Stop();
             previewAudioSource.clip = null;
-            previewAudioSource.volume = previewVolume;
+            previewAudioSource.volume = previewVolume * GamePreferences.MusicVolume;
         }
     }
 
     private void OnDestroy()
     {
+        StopWorkshopLoad();
         StopSongPreview();
+        foreach (SongConfig config in workshopSongs.Keys)
+            if (config != transferredWorkshopSong)
+                WorkshopLibrary.ReleaseConfig(config);
     }
 }

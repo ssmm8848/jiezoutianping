@@ -15,7 +15,7 @@ MonoBehaviour:
   songId: oshama2
   title: Oshama 2
   artist: Suno AI
-  coverSprite: {fileID: 0}
+  coverSprite: {fileID: 21300000, guid: 5b746104f42a4ea48596da50f258541c, type: 3}
   audioClip: {fileID: 8300000, guid: 4a61362d23c630f4da6535823f5e3be9, type: 3}
   previewStartTime: 50
   previewDuration: 16

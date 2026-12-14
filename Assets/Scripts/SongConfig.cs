@@ -13,6 +13,7 @@ public class SongConfig : ScriptableObject
 
     [Header("Audio")]
     public AudioClip audioClip;
+    [System.NonSerialized] internal bool ownsRuntimeAudio;
 
     [Min(0f)]
     [Tooltip("选曲试听开始的位置（秒），建议设在歌曲副歌或高潮段落。")]
@@ -26,4 +27,5 @@ public class SongConfig : ScriptableObject
     public TextAsset easyChart;
     public TextAsset normalChart;
     public TextAsset hardChart;
+    public TextAsset gravityShowcaseChart;
 }

@@ -1,6 +1,7 @@
 ﻿using System.Collections.Generic;
 using UnityEngine;
 
+[DefaultExecutionOrder(-10)]
 public class RhythmInput : MonoBehaviour
 {
     [Header("References")]
@@ -19,10 +20,68 @@ public class RhythmInput : MonoBehaviour
     [Header("Search Settings")]
     public float searchWindow = 0.2f;
 
+    private readonly SpriteRenderer[] receptors = new SpriteRenderer[4];
+    private readonly float[] flashUntil = new float[4];
+    private Camera playCamera;
+
+    internal KeyCode GetLaneKey(int lane)
+    {
+        switch (lane)
+        {
+            case 0: return lane0Key;
+            case 1: return lane1Key;
+            case 2: return lane2Key;
+            default: return lane3Key;
+        }
+    }
+
+    internal float GetLanePulse(int lane)
+    {
+        if (gameManager == null || !gameManager.CanJudgeNotes)
+            return 0f;
+        return Mathf.Max(Mathf.Clamp01((flashUntil[lane] - Time.unscaledTime) / 0.14f),
+            Input.GetKey(GetLaneKey(lane)) ? 0.28f : 0f);
+    }
+
+    private void Start()
+    {
+        playCamera = Camera.main;
+        if (noteSpawner == null || noteSpawner.judgePoints == null)
+            return;
+        for (int lane = 0; lane < Mathf.Min(4, noteSpawner.judgePoints.Length); lane++)
+        {
+            Transform point = noteSpawner.judgePoints[lane];
+            if (point == null)
+                continue;
+            GameObject marker = new GameObject("Lane Receptor " + (lane + 1), typeof(SpriteRenderer));
+            marker.transform.SetParent(point, false);
+            receptors[lane] = marker.GetComponent<SpriteRenderer>();
+            receptors[lane].sprite = NoteSkins.SpriteFor(3);
+        }
+    }
+
+    private void LateUpdate()
+    {
+        for (int lane = 0; lane < receptors.Length; lane++)
+        {
+            SpriteRenderer marker = receptors[lane];
+            if (marker == null)
+                continue;
+            float pulse = GetLanePulse(lane);
+            Color color = Color.Lerp(StagePalette.Alpha(StagePalette.Lane(lane), 0.72f), Color.white, pulse * 0.8f);
+            marker.color = color;
+            if (playCamera != null)
+            {
+                marker.transform.rotation = playCamera.transform.rotation;
+                marker.transform.position = marker.transform.parent.position - playCamera.transform.forward * 0.06f;
+            }
+            marker.transform.localScale = new Vector3(0.68f, 0.50f, 1f) * (1f + pulse * 0.28f);
+        }
+    }
 
     private void Update()
     {
-        if (gameManager == null || !gameManager.IsPlaying())
+        if (gameManager == null || !gameManager.CanJudgeNotes)
         {
             return;
         }
@@ -68,13 +127,7 @@ public class RhythmInput : MonoBehaviour
 
     private void TryHitLane(int lane)
     {
-        Note nearestNote = FindNearestNoteInLane(lane);
-
-        if (nearestNote == null)
-        {
-            Debug.Log($"Lane {lane}: 当前轨道没有可判定音符");
-            return;
-        }
+        flashUntil[lane] = Time.unscaledTime + 0.075f;
 
         if (judgeSystem == null)
         {
@@ -82,10 +135,13 @@ public class RhythmInput : MonoBehaviour
             return;
         }
 
-        judgeSystem.Judge(nearestNote);
+        float time = judgeSystem.GetAdjustedMusicTime();
+        Note nearestNote = FindNearestNoteInLane(lane, time);
+        if (nearestNote != null && judgeSystem.JudgeAt(nearestNote, time) != JudgeResult.Miss)
+            flashUntil[lane] = Time.unscaledTime + 0.14f;
     }
 
-    private Note FindNearestNoteInLane(int lane)
+    private Note FindNearestNoteInLane(int lane, float currentMusicTime)
     {
         if (noteSpawner == null)
         {
@@ -96,9 +152,7 @@ public class RhythmInput : MonoBehaviour
 
         Note nearestNote = null;
         float nearestTimeDiff = float.MaxValue;
-        float currentMusicTime = judgeSystem != null
-            ? judgeSystem.GetAdjustedMusicTime()
-            : gameManager.GetMusicTime();
+        float searchLimit = Mathf.Min(searchWindow, judgeSystem.badWindow) * gameManager.PlaybackSpeed;
 
         for (int i = 0; i < notes.Count; i++)
         {
@@ -121,7 +175,7 @@ public class RhythmInput : MonoBehaviour
 
             float timeDiff = Mathf.Abs(currentMusicTime - note.hitTime);
 
-            if (timeDiff > searchWindow)
+            if (timeDiff > searchLimit)
             {
                 continue;
             }

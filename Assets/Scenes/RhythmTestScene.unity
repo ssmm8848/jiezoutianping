@@ -5281,7 +5281,6 @@ MonoBehaviour:
   mainMenuSceneName: MainMenuScene
   autoStartFromSongSelect: 1
   resumeCountdownUI: {fileID: 760753402}
-  useResumeCountdown: 1
   pauseKey: 27
 --- !u!1 &1370698064
 GameObject:
@@ -5689,8 +5688,6 @@ MonoBehaviour:
   spawnAheadTime: 2
   useSavedNoteSpeed: 1
   noteSpeed: 8
-  minNoteSpeed: 4
-  maxNoteSpeed: 24
 --- !u!1 &1469188937
 GameObject:
   m_ObjectHideFlags: 0

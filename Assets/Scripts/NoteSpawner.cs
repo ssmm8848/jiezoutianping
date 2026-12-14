@@ -1,6 +1,7 @@
 ﻿using System.Collections.Generic;
 using UnityEngine;
 
+[DefaultExecutionOrder(-20)]
 public class NoteSpawner : MonoBehaviour
 {
     [Header("References")]
@@ -27,13 +28,7 @@ public class NoteSpawner : MonoBehaviour
     [Header("Player Note Speed")]
     public bool useSavedNoteSpeed = true;
     public float noteSpeed = 8f;
-    public float minNoteSpeed = 4f;
-    public float maxNoteSpeed = 24f;
-
-    private const string NoteSpeedKey = "GB_NoteSpeed";
-    private const float PreviousMaxNoteSpeed = 12f;
-    private const float PreviousFastestTravelTime = 1f;
-    private const float NewFastestTravelTime = 0.55f;
+    private bool replayingApproach;
 
     private int nextNoteIndex = 0;
     private readonly List<Note> spawnedNotes = new List<Note>();
@@ -44,7 +39,7 @@ public class NoteSpawner : MonoBehaviour
         return spawnedNotes;
     }
 
-    private void Start()
+    internal void RefreshChartSettings()
     {
         ApplyChartSettings();
         LoadSavedNoteSpeed();
@@ -71,6 +66,17 @@ public class NoteSpawner : MonoBehaviour
             return;
         }
 
+        spawnedNotes.RemoveAll(note => note == null || note.hasBeenHit || note.hasMissed);
+        if (replayingApproach)
+        {
+            float time = judgeSystem != null ? judgeSystem.GetAdjustedMusicTime() : gameManager.GetMusicTime();
+            foreach (Note note in spawnedNotes)
+            {
+                if (!note.gameObject.activeSelf && (gameManager.CanJudgeNotes || time >= note.hitTime - spawnAheadTime))
+                    note.gameObject.SetActive(true);
+            }
+            replayingApproach = !gameManager.CanJudgeNotes;
+        }
         SpawnNotesByMusicTime();
     }
 
@@ -81,7 +87,7 @@ public class NoteSpawner : MonoBehaviour
             return;
         }
 
-        float currentMusicTime = gameManager.GetMusicTime();
+        float currentMusicTime = judgeSystem != null ? judgeSystem.GetAdjustedMusicTime() : gameManager.GetMusicTime();
 
         while (nextNoteIndex < chartData.notes.Count)
         {
@@ -142,7 +148,6 @@ public class NoteSpawner : MonoBehaviour
 
         spawnedNotes.Add(note);
 
-        Debug.Log($"生成音符：time={noteData.time}, lane={noteData.lane}, weight={noteData.GetWeightType()}");
     }
 
     private bool IsValidLane(int lane)
@@ -172,7 +177,7 @@ public class NoteSpawner : MonoBehaviour
 
     public void SetSpawnAheadTime(float value)
     {
-        spawnAheadTime = Mathf.Clamp(value, NewFastestTravelTime, 4.0f);
+        spawnAheadTime = Mathf.Clamp(value, NoteScrollSpeed.FastestTravelTime, 4f);
     }
 
     public float GetSpawnAheadTime()
@@ -182,13 +187,12 @@ public class NoteSpawner : MonoBehaviour
 
     public void SetNoteSpeed(float value, bool save)
     {
-        noteSpeed = Mathf.Clamp(value, minNoteSpeed, maxNoteSpeed);
-        spawnAheadTime = ConvertNoteSpeedToSpawnAheadTime(noteSpeed);
+        noteSpeed = NoteScrollSpeed.Clamp(value);
+        spawnAheadTime = NoteScrollSpeed.TravelTime(noteSpeed);
 
         if (save)
         {
-            PlayerPrefs.SetFloat(NoteSpeedKey, noteSpeed);
-            PlayerPrefs.Save();
+            NoteScrollSpeed.Save(noteSpeed);
         }
 
         Debug.Log($"设置流速：{noteSpeed:F1}，SpawnAheadTime={spawnAheadTime:F2}");
@@ -203,48 +207,40 @@ public class NoteSpawner : MonoBehaviour
     {
         if (!useSavedNoteSpeed)
         {
-            noteSpeed = ConvertSpawnAheadTimeToNoteSpeed(spawnAheadTime);
+            noteSpeed = NoteScrollSpeed.FromTravelTime(spawnAheadTime);
             return;
         }
 
-        if (PlayerPrefs.HasKey(NoteSpeedKey))
-        {
-            float savedSpeed = PlayerPrefs.GetFloat(NoteSpeedKey, noteSpeed);
-            SetNoteSpeed(savedSpeed, false);
-        }
-        else
-        {
-            noteSpeed = ConvertSpawnAheadTimeToNoteSpeed(spawnAheadTime);
-        }
+        SetNoteSpeed(NoteScrollSpeed.Read(), false);
     }
 
-    private float ConvertNoteSpeedToSpawnAheadTime(float speed)
+    internal void HidePendingNotes()
     {
-        if (speed <= PreviousMaxNoteSpeed)
-        {
-            float legacyT = Mathf.InverseLerp(minNoteSpeed, PreviousMaxNoteSpeed, speed);
-            return Mathf.Lerp(3.2f, PreviousFastestTravelTime, legacyT);
-        }
-
-        float extendedT = Mathf.InverseLerp(PreviousMaxNoteSpeed, maxNoteSpeed, speed);
-        return Mathf.Lerp(PreviousFastestTravelTime, NewFastestTravelTime, extendedT);
+        spawnedNotes.RemoveAll(note => note == null || note.hasBeenHit || note.hasMissed);
+        foreach (Note note in spawnedNotes)
+            note.gameObject.SetActive(false);
     }
 
-    private float ConvertSpawnAheadTimeToNoteSpeed(float travelTime)
+    internal float PrepareResume(float resumeChartTime)
     {
-        if (travelTime >= PreviousFastestTravelTime)
+        float earliest = resumeChartTime;
+        foreach (Note note in spawnedNotes)
         {
-            float legacyT = Mathf.InverseLerp(3.2f, PreviousFastestTravelTime, travelTime);
-            return Mathf.Lerp(minNoteSpeed, PreviousMaxNoteSpeed, legacyT);
+            earliest = Mathf.Min(earliest, note.hitTime);
+            note.spawnAheadTime = spawnAheadTime;
+            note.transform.position = note.spawnPosition;
+            TrailRenderer trail = note.GetComponent<TrailRenderer>();
+            if (trail != null)
+                trail.Clear();
         }
-
-        float extendedT = Mathf.InverseLerp(PreviousFastestTravelTime, NewFastestTravelTime, travelTime);
-        return Mathf.Lerp(PreviousMaxNoteSpeed, maxNoteSpeed, extendedT);
+        replayingApproach = true;
+        return earliest;
     }
 
     public void ResetSpawner()
     {
         nextNoteIndex = 0;
+        replayingApproach = false;
 
         for (int i = 0; i < spawnedNotes.Count; i++)
         {
@@ -255,5 +251,15 @@ public class NoteSpawner : MonoBehaviour
         }
 
         spawnedNotes.Clear();
+    }
+
+    internal bool HasPendingNotes()
+    {
+        if (chartData != null && nextNoteIndex < chartData.notes.Count)
+            return true;
+        foreach (Note note in spawnedNotes)
+            if (note != null && !note.hasBeenHit && !note.hasMissed)
+                return true;
+        return false;
     }
 }

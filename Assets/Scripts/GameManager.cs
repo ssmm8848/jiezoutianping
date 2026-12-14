@@ -37,7 +37,6 @@ public class GameManager : MonoBehaviour
 
     [Header("Resume Countdown")]
     public ResumeCountdownUI resumeCountdownUI;
-    public bool useResumeCountdown = true;
 
     [Header("Start Countdown")]
     public bool useStartCountdown = true;
@@ -47,24 +46,38 @@ public class GameManager : MonoBehaviour
 
     private bool hasStarted = false;
     private bool isResumeCountingDown = false;
+    private Coroutine resumeDelay;
+    private bool restoreGravityHud;
     private bool isStartCountingDown = false;
     private float musicLeadInDuration;
-    private float musicLeadInElapsed;
-    private float musicSourceVolume = 1f;
     private AudioClip gameplayMusicClip;
-    private bool isSilentLeadIn;
+    private readonly RhythmPlaybackClock playback = new RhythmPlaybackClock();
     private bool chartLeadInPrepared;
     private TMP_Text resultTitleText;
     private TMP_Text resultScoreText;
     private TMP_Text resultDetailsText;
+    private TimingResultsView resultTimingView;
+    private MistakePracticeView mistakePracticeView;
+    private RectTransform resultRetry, resultSelect;
     private GravityHUD gravityHUD;
     private GravityTutorialUI gravityTutorialUI;
+    private PracticeRun practiceRun;
+    private PracticeHud practiceHud;
+    private NoteSpawner stageSpawner;
+    private JudgeLineController practiceJudgeLine;
+    private StabilitySystem practiceStability;
+    private JudgeSystem practiceJudge;
+    private StageHud stageHud;
+    private Stage3DVisuals stageVisuals;
+    private JudgeSystem stageJudge;
+    internal bool IsPractice => practiceRun != null;
+    internal float PlaybackSpeed => practiceRun != null ? practiceRun.Options.Speed : 1f;
+    internal bool CanJudgeNotes => IsPlaying() && !playback.IsResumeApproach;
 
     private void Start()
     {
         currentState = GameState.Ready;
         InitializeGameplayBackdrop();
-        ApplyGameplayHudStyle();
 
         if (scoreManager == null)
         {
@@ -100,6 +113,8 @@ public class GameManager : MonoBehaviour
         EnsureResultPanelLayout();
         InitializeGravityHUD();
         InitializeGravityTutorialUI();
+        InitializePractice();
+        InitializeStageVisuals();
 
         if (SelectedSongData.Instance != null &&
             SelectedSongData.Instance.selectedSong != null &&
@@ -114,7 +129,6 @@ public class GameManager : MonoBehaviour
         {
             musicSource.Stop();
             gameplayMusicClip = musicSource.clip;
-            musicSourceVolume = musicSource.volume;
         }
 
         if (shouldAutoStart)
@@ -139,25 +153,74 @@ public class GameManager : MonoBehaviour
             TogglePause();
         }
 
-        if (currentState != GameState.Playing)
+        if (!CanJudgeNotes)
         {
             return;
         }
-
-        if (isSilentLeadIn)
+        if (restoreGravityHud)
         {
-            musicLeadInElapsed = Mathf.Min(musicLeadInDuration, musicLeadInElapsed + Time.deltaTime);
-            if (musicLeadInElapsed >= musicLeadInDuration)
-            {
-                StartAudibleMusic();
-            }
+            restoreGravityHud = false;
+            SetGravityHUDVisible(true);
+        }
+        if (practiceRun != null)
+        {
+            UpdatePractice();
             return;
         }
 
-        if (musicSource != null && hasStarted && !musicSource.isPlaying)
+        float lastNoteTime = chartData != null && chartData.notes.Count > 0
+            ? chartData.notes[chartData.notes.Count - 1].time : 0f;
+        if (playback.Time >= System.Math.Max(playback.Duration, lastNoteTime) + 0.4d)
         {
             EndGame();
         }
+    }
+
+    private void InitializePractice()
+    {
+        PracticeOptions options = SelectedSongData.Instance != null ? SelectedSongData.Instance.Practice : null;
+        if (options == null)
+            return;
+        practiceRun = new PracticeRun(options);
+        practiceJudgeLine = FindObjectOfType<JudgeLineController>();
+        practiceStability = FindObjectOfType<StabilitySystem>();
+        practiceJudge = FindObjectOfType<JudgeSystem>();
+        Canvas canvas = FindObjectOfType<Canvas>();
+        if (canvas != null)
+        {
+            practiceHud = new PracticeHud(canvas.transform, new Vector2(28f, -150f), practiceRun, EndGame);
+            practiceHud.SetVisible(false);
+        }
+    }
+
+    private void UpdatePractice()
+    {
+        double time = playback.Time;
+        practiceHud?.Refresh(practiceRun, (float)time);
+        if (!practiceRun.UpdateEnd(time, playback) ||
+            (stageSpawner != null && stageSpawner.HasPendingNotes()))
+            return;
+
+        practiceRun.CompleteRound(scoreManager);
+        if (practiceRun.Options.Loop)
+            StartPracticeRound();
+        else
+            EndGame();
+    }
+
+    private void StartPracticeRound()
+    {
+        stageVisuals?.ClearImpacts();
+        stageSpawner?.ResetSpawner();
+        practiceJudgeLine?.ResetPracticeField();
+        practiceStability?.ResetStability();
+        practiceJudge?.ClearFeedback();
+        scoreManager?.ResetRoundScore();
+        float first = chartData != null && chartData.notes.Count > 0 ? chartData.notes[0].time : practiceRun.Options.Start;
+        float travel = stageSpawner != null ? stageSpawner.GetSpawnAheadTime() : 2f;
+        practiceRun.Start(playback, musicSource, gameplayMusicClip, travel, first);
+        practiceHud?.Refresh(practiceRun, practiceRun.Options.Start);
+        practiceHud?.SetVisible(true);
     }
 
     private bool ShouldAutoStart()
@@ -184,7 +247,7 @@ public class GameManager : MonoBehaviour
             return;
         }
 
-        if (gravityTutorialUI != null && !gravityTutorialUI.HasSeenTutorial)
+        if (!IsPractice && gravityTutorialUI != null && !gravityTutorialUI.HasSeenTutorial)
         {
             gravityTutorialUI.Show(false, OnFirstTutorialClosed);
             return;
@@ -239,6 +302,7 @@ public class GameManager : MonoBehaviour
         }
 
         PrepareChartLeadIn();
+        UpdateStageSong();
         isStartCountingDown = false;
 
         currentState = GameState.Playing;
@@ -265,26 +329,13 @@ public class GameManager : MonoBehaviour
         }
 
         SetGravityHUDVisible(true);
+        stageHud?.SetFeedbackVisible(true);
 
-        if (musicSource != null)
-        {
-            musicSource.Stop();
-            musicSource.clip = gameplayMusicClip;
-            musicSource.time = 0f;
-            musicLeadInElapsed = 0f;
-
-            if (musicLeadInDuration > 0f && gameplayMusicClip != null)
-            {
-                isSilentLeadIn = true;
-                musicSource.volume = musicSourceVolume;
-            }
-            else
-            {
-                isSilentLeadIn = false;
-                musicSource.volume = musicSourceVolume;
-                musicSource.Play();
-            }
-        }
+        NoteSkins.SpriteFor(NoteSkins.Selected);
+        if (IsPractice)
+            StartPracticeRound();
+        else
+            playback.Start(musicSource, gameplayMusicClip, musicLeadInDuration);
 
         Debug.Log("游戏开始");
     }
@@ -297,9 +348,22 @@ public class GameManager : MonoBehaviour
         }
 
         NoteSpawner noteSpawner = FindObjectOfType<NoteSpawner>();
+        stageSpawner = noteSpawner;
+        if (noteSpawner != null)
+            noteSpawner.RefreshChartSettings();
         ChartData activeChart = noteSpawner != null && noteSpawner.chartData != null
             ? noteSpawner.chartData
             : chartData;
+        if (IsPractice)
+        {
+            if (activeChart != null)
+            {
+                activeChart.notes.RemoveAll(note => !practiceRun.Options.Contains(note));
+                chartData = activeChart;
+            }
+            chartLeadInPrepared = true;
+            return;
+        }
         if (activeChart == null || activeChart.notes == null || activeChart.notes.Count == 0)
         {
             chartLeadInPrepared = true;
@@ -325,17 +389,7 @@ public class GameManager : MonoBehaviour
         float travelTime = noteSpawner != null
             ? noteSpawner.GetSpawnAheadTime()
             : activeChart.spawnAheadTime;
-        musicLeadInDuration = Mathf.Max(0f, travelTime - firstNoteTime);
-        if (musicLeadInDuration > 0f)
-        {
-            for (int i = 0; i < activeChart.notes.Count; i++)
-            {
-                if (activeChart.notes[i] != null)
-                {
-                    activeChart.notes[i].time += musicLeadInDuration;
-                }
-            }
-        }
+        musicLeadInDuration = Mathf.Max(0.55f, travelTime - firstNoteTime);
 
         chartData = activeChart;
         chartLeadInPrepared = true;
@@ -343,27 +397,11 @@ public class GameManager : MonoBehaviour
 
     public float GetMusicLeadInRemaining()
     {
-        if (!isSilentLeadIn)
-        {
+        if (!hasStarted)
             return 0f;
-        }
-
-        return Mathf.Max(0f, musicLeadInDuration - musicLeadInElapsed);
-    }
-
-    private void StartAudibleMusic()
-    {
-        isSilentLeadIn = false;
-        if (musicSource == null)
-        {
-            return;
-        }
-
-        musicSource.Stop();
-        musicSource.clip = gameplayMusicClip;
-        musicSource.time = 0f;
-        musicSource.volume = musicSourceVolume;
-        musicSource.Play();
+        return IsPractice
+            ? Mathf.Max(0f, (practiceRun.Options.Start - (float)playback.Time) / practiceRun.Options.Speed)
+            : Mathf.Max(0f, -(float)playback.Time);
     }
 
     private void InitializeGravityHUD()
@@ -420,26 +458,69 @@ public class GameManager : MonoBehaviour
         }
     }
 
-    private void ApplyGameplayHudStyle()
+    private void InitializeStageVisuals()
     {
         Canvas canvas = FindObjectOfType<Canvas>();
         if (canvas == null)
-        {
             return;
-        }
 
-        TMP_Text[] texts = canvas.GetComponentsInChildren<TMP_Text>(true);
-        for (int i = 0; i < texts.Length; i++)
+        var canvasRect = (RectTransform)canvas.transform;
+        stageHud = new StageHud(canvasRect);
+        stageJudge = FindObjectOfType<JudgeSystem>();
+        stageJudge?.UseStageHud(stageHud);
+        foreach (string item in new[] { "ScoreText", "ComboText", "StabilitySlider", "CalibrationSlider" })
         {
-            if (texts[i].gameObject.name == "ScoreText")
-            {
-                RhythmUITheme.StyleText(texts[i], 26f, RhythmUITheme.Text, true);
-            }
-            else if (texts[i].gameObject.name == "ComboText")
-            {
-                RhythmUITheme.StyleText(texts[i], 25f, RhythmUITheme.Gold, true);
-            }
+            Transform old = RhythmUITheme.FindDeep(canvasRect, item);
+            if (old != null)
+                old.gameObject.SetActive(false);
         }
+        if (pauseButton != null && pauseButton.transform is RectTransform pauseRect)
+        {
+            pauseRect.SetParent(canvasRect, false);
+            pauseRect.SetAsFirstSibling();
+            pauseRect.anchorMin = pauseRect.anchorMax = pauseRect.pivot = Vector2.one;
+            pauseRect.anchoredPosition = new Vector2(-24f, -185f);
+            pauseRect.sizeDelta = new Vector2(106f, 44f);
+        }
+        stageVisuals = Stage3DVisuals.Create(transform, canvasRect, FindObjectOfType<NoteSpawner>(),
+            FindObjectOfType<JudgeLineController>(), FindObjectOfType<RhythmInput>());
+        UpdateStageSong();
+    }
+
+    internal bool PlayJudgementImpact(Vector3 position, JudgeResult result, float delta) =>
+        stageVisuals != null && stageVisuals.PlayImpact(position, result, delta);
+
+    private void UpdateStageSong()
+    {
+        if (stageHud == null)
+            return;
+        SelectedSongData selection = SelectedSongData.Instance;
+        SongConfig song = selection != null ? selection.selectedSong : null;
+        string difficulty = selection != null ? selection.selectedDifficulty : chartData != null ? chartData.difficulty : "";
+        if (chartData != null && chartData.level > 0)
+            difficulty += $" Lv.{chartData.level}";
+        stageHud.SetSong(song != null ? song.title : chartData != null ? chartData.title : null, difficulty,
+            chartData != null ? chartData.bpm : 0f, true);
+        stageHud.SetChartNoteCount(chartData?.notes.Count ?? 0);
+    }
+
+    private void LateUpdate()
+    {
+        float time = GetMusicTime();
+        float progressTime = playback.IsResumeApproach ? (float)playback.ResumeChartTime : time;
+        stageHud?.Refresh(scoreManager, progressTime, gameplayMusicClip != null ? gameplayMusicClip.length : 0f);
+        if (stageVisuals == null || !IsPlaying() || chartData == null)
+            return;
+        float visualTime = stageJudge != null ? stageJudge.GetAdjustedMusicTime() : time;
+        stageVisuals.Draw(visualTime, chartData.bpm, chartData.offset, chartData.beatTimes,
+            practiceRun?.Options.Start ?? 0f, practiceRun?.Options.End ?? (float)playback.Duration);
+        if (stageHud != null && stageVisuals.TryGetNeutralJudgeHeight(out float height))
+            stageHud.SetProjectedJudgeHeight(height);
+    }
+
+    private void OnDestroy()
+    {
+        stageVisuals?.Dispose();
     }
 
     private void SetGravityHUDVisible(bool visible)
@@ -463,7 +544,8 @@ public class GameManager : MonoBehaviour
             panelRect.anchorMin = new Vector2(0.5f, 0.5f);
             panelRect.anchorMax = new Vector2(0.5f, 0.5f);
             panelRect.anchoredPosition = Vector2.zero;
-            panelRect.sizeDelta = new Vector2(720f, 520f);
+            panelRect.pivot = new Vector2(0.5f, 0.5f);
+            panelRect.sizeDelta = new Vector2(760f, 750f);
         }
 
         Image background = resultPanel.GetComponent<Image>();
@@ -486,12 +568,15 @@ public class GameManager : MonoBehaviour
         resultScoreText = FindResultText("ResultScoreText");
         resultDetailsText = FindResultText("ResultMaxComboText");
 
-        ConfigureResultText(resultTitleText, new Vector2(0f, 204f), new Vector2(640f, 66f), 46f, 34f, 50f);
-        ConfigureResultText(resultScoreText, new Vector2(0f, 96f), new Vector2(620f, 126f), 28f, 22f, 32f);
-        ConfigureResultText(resultDetailsText, new Vector2(0f, -35f), new Vector2(640f, 112f), 20f, 16f, 23f);
+        ConfigureResultText(resultTitleText, new Vector2(0f, 285f), new Vector2(640f, 66f), 46f, 34f, 50f);
+        ConfigureResultText(resultScoreText, new Vector2(0f, 192f), new Vector2(620f, 100f), 28f, 22f, 32f);
+        ConfigureResultText(resultDetailsText, new Vector2(0f, 76f), new Vector2(640f, 112f), 20f, 16f, 23f);
         RhythmUITheme.StyleText(resultTitleText, 42f, RhythmUITheme.Gold, true);
         RhythmUITheme.StyleText(resultScoreText, 29f, RhythmUITheme.Text, true);
         RhythmUITheme.StyleText(resultDetailsText, 19f, RhythmUITheme.MutedText);
+        resultTimingView = new TimingResultsView(resultPanel.transform, new Vector2(0f, -112f),
+            resultTitleText != null ? resultTitleText.font : null);
+        mistakePracticeView = new MistakePracticeView(resultPanel.transform, resultTitleText?.font, RetryGame);
 
         EnsureResultRetryButton();
 
@@ -554,7 +639,8 @@ public class GameManager : MonoBehaviour
         }
 
         RectTransform retryRect = retryTransform.GetComponent<RectTransform>();
-        ConfigureResultButton(retryRect, new Vector2(-132f, -205f), new Vector2(230f, 66f));
+        resultRetry = retryRect;
+        ConfigureResultButton(retryRect, new Vector2(-132f, -282f), new Vector2(230f, 60f));
 
         if (retryLabel == null)
         {
@@ -650,7 +736,8 @@ public class GameManager : MonoBehaviour
         buttonObject.transform.SetParent(resultPanel.transform, false);
 
         RectTransform buttonRect = buttonObject.GetComponent<RectTransform>();
-        ConfigureResultButton(buttonRect, new Vector2(132f, -205f), new Vector2(230f, 66f));
+        resultSelect = buttonRect;
+        ConfigureResultButton(buttonRect, new Vector2(132f, -282f), new Vector2(230f, 60f));
 
         Image buttonImage = buttonObject.GetComponent<Image>();
         Button button = buttonObject.GetComponent<Button>();
@@ -686,6 +773,14 @@ public class GameManager : MonoBehaviour
 
     private void UpdateResultDisplay(bool failed)
     {
+        resultTimingView?.Show(scoreManager != null ? scoreManager.Timing : null);
+        if (mistakePracticeView?.Show(scoreManager?.Mistakes, (float)playback.Duration, practiceRun?.Options) == true)
+        {
+            if (resultRetry != null)
+                resultRetry.anchoredPosition = new Vector2(resultRetry.anchoredPosition.x, -332f);
+            if (resultSelect != null)
+                resultSelect.anchoredPosition = new Vector2(resultSelect.anchoredPosition.x, -332f);
+        }
         if (scoreManager == null)
         {
             if (resultTitleText != null) resultTitleText.text = failed ? "演奏失败" : "游戏结束";
@@ -715,12 +810,13 @@ public class GameManager : MonoBehaviour
             difficulty = chartData.difficulty;
         }
 
-        scoreManager.FinalizeRun(songId, difficulty);
+        if (!IsPractice)
+            scoreManager.FinalizeRun(songId, difficulty, chartData != null ? chartData.recordRevision : 0);
 
         string grade = scoreManager.GetGrade();
         if (resultTitleText != null)
         {
-            resultTitleText.text = failed ? "演奏失败" : $"{grade} 评级";
+            resultTitleText.text = IsPractice ? "练习结算" : failed ? "演奏失败" : $"{grade} 评级";
             resultTitleText.color = failed
                 ? new Color32(255, 111, 117, 255)
                 : GetGradeColor(grade);
@@ -742,7 +838,8 @@ public class GameManager : MonoBehaviour
                 $"PERFECT {scoreManager.perfectCount}   GOOD {scoreManager.goodCount}   " +
                 $"BAD {scoreManager.badCount}   MISS {scoreManager.missCount}\n" +
                 $"重力配平 {scoreManager.counterweightCount} 次  ·  奖励 +{scoreManager.counterweightBonusScore:N0}\n" +
-                $"本曲最佳  {scoreManager.bestScore:N0} / 连击 {scoreManager.bestCombo}{recordLabel}";
+                (IsPractice ? practiceRun.Summary :
+                    $"本曲最佳  {scoreManager.bestScore:N0} / 连击 {scoreManager.bestCombo}{recordLabel}");
         }
     }
 
@@ -760,7 +857,17 @@ public class GameManager : MonoBehaviour
 
     public void TogglePause()
     {
-        if (currentState == GameState.Playing)
+        if (isResumeCountingDown)
+        {
+            isResumeCountingDown = false;
+            resumeCountdownUI?.CancelCountdown();
+            if (resumeDelay != null)
+                StopCoroutine(resumeDelay);
+            resumeDelay = null;
+            if (pausePanel != null)
+                pausePanel.SetActive(true);
+        }
+        else if (currentState == GameState.Playing)
         {
             PauseGame();
         }
@@ -778,12 +885,14 @@ public class GameManager : MonoBehaviour
         }
 
         currentState = GameState.Paused;
+        practiceHud?.SetVisible(false);
         SetGravityHUDVisible(false);
+        stageHud?.SetFeedbackVisible(false);
 
-        if (musicSource != null)
-        {
-            musicSource.Pause();
-        }
+        playback.Pause();
+        stageVisuals?.ClearImpacts();
+        stageSpawner?.HidePendingNotes();
+        stageJudge?.ClearFeedback();
 
         if (pauseButton != null)
         {
@@ -815,13 +924,15 @@ public class GameManager : MonoBehaviour
             pausePanel.SetActive(false);
         }
 
-        if (useResumeCountdown && resumeCountdownUI != null)
-        {
-            isResumeCountingDown = true;
-            resumeCountdownUI.PlayCountdown(ResumeGameImmediately);
-            return;
-        }
+        isResumeCountingDown = true;
+        if (resumeCountdownUI == null || !resumeCountdownUI.PlayResumeCountdown(ResumeGameImmediately))
+            resumeDelay = StartCoroutine(WaitForResume());
+    }
 
+    private IEnumerator WaitForResume()
+    {
+        yield return new WaitForSecondsRealtime(ResumeCountdownUI.ResumeSeconds);
+        resumeDelay = null;
         ResumeGameImmediately();
     }
 
@@ -834,17 +945,20 @@ public class GameManager : MonoBehaviour
 
         isResumeCountingDown = false;
         currentState = GameState.Playing;
-        SetGravityHUDVisible(true);
+        practiceHud?.SetVisible(true);
+        stageHud?.SetFeedbackVisible(true);
+        restoreGravityHud = true;
 
         if (pauseButton != null)
         {
             pauseButton.SetActive(true);
         }
 
-        if (musicSource != null)
-        {
-            musicSource.UnPause();
-        }
+        float anchor = (float)playback.ResumeChartTime;
+        float travel = stageSpawner != null ? stageSpawner.GetSpawnAheadTime() : NoteScrollSpeed.TravelTime(NoteScrollSpeed.Read());
+        float earliest = stageSpawner != null ? stageSpawner.PrepareResume(anchor) : anchor;
+        float offset = stageJudge != null ? stageJudge.GetInputOffsetMilliseconds() / 1000f : 0f;
+        playback.ResumeFromTop(travel, earliest, offset);
 
         if (pausePanel != null)
         {
@@ -889,6 +1003,10 @@ public class GameManager : MonoBehaviour
         }
 
         currentState = GameState.Result;
+        stageHud?.SetFeedbackVisible(false);
+        practiceHud?.SetVisible(false);
+        if (IsPractice && musicSource != null)
+            musicSource.Stop();
         SetGravityHUDVisible(false);
 
         if (pausePanel != null)
@@ -913,12 +1031,13 @@ public class GameManager : MonoBehaviour
 
     public void FailGame()
     {
-        if (currentState != GameState.Playing)
+        if (IsPractice || currentState != GameState.Playing)
         {
             return;
         }
 
         currentState = GameState.Failed;
+        stageHud?.SetFeedbackVisible(false);
         SetGravityHUDVisible(false);
 
         if (musicSource != null)
@@ -948,12 +1067,7 @@ public class GameManager : MonoBehaviour
 
     public float GetMusicTime()
     {
-        if (isSilentLeadIn)
-        {
-            return musicLeadInElapsed;
-        }
-
-        return musicSource != null ? musicLeadInDuration + musicSource.time : 0f;
+        return hasStarted ? (float)playback.Time : 0f;
     }
 
     public bool IsPlaying()

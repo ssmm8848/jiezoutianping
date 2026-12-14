@@ -5,6 +5,7 @@ using UnityEngine;
 
 public class ResumeCountdownUI : MonoBehaviour
 {
+    internal const float ResumeSeconds = 3f;
     [Header("UI")]
     public TMP_Text countdownText;
     public CanvasGroup canvasGroup;
@@ -55,6 +56,43 @@ public class ResumeCountdownUI : MonoBehaviour
         }
 
         countdownCoroutine = StartCoroutine(CountdownRoutine(onFinished));
+    }
+
+    internal bool PlayResumeCountdown(Action onFinished)
+    {
+        gameObject.SetActive(true);
+        if (!gameObject.activeInHierarchy)
+            return false;
+        CancelCountdown();
+        countdownCoroutine = StartCoroutine(ResumeRoutine(onFinished));
+        return true;
+    }
+
+    internal void CancelCountdown()
+    {
+        if (countdownCoroutine != null)
+            StopCoroutine(countdownCoroutine);
+        countdownCoroutine = null;
+        HideImmediately();
+    }
+
+    private IEnumerator ResumeRoutine(Action onFinished)
+    {
+        SetVisible(true);
+        float deadline = Time.unscaledTime + ResumeSeconds;
+        while (Time.unscaledTime < deadline)
+        {
+            float remaining = deadline - Time.unscaledTime;
+            int number = Mathf.CeilToInt(remaining);
+            ShowText(number.ToString(), numberColor);
+            float progress = number - remaining;
+            if (countdownText != null)
+                countdownText.rectTransform.localScale = Vector3.one * Mathf.Lerp(startScale, endScale, progress);
+            yield return null;
+        }
+        HideImmediately();
+        countdownCoroutine = null;
+        onFinished?.Invoke();
     }
 
     private IEnumerator CountdownRoutine(Action onFinished)

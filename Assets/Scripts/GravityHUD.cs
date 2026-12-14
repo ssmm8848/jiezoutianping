@@ -18,11 +18,13 @@ public class GravityHUD : MonoBehaviour
     private StabilitySystem stabilitySystem;
 
     private TMP_FontAsset fontAsset;
+    private TMP_Text headingText;
     private TMP_Text stateText;
     private TMP_Text counterweightText;
     private TMP_Text offsetText;
     private TMP_Text energyText;
     private TMP_Text barrierText;
+    private TMP_Text stabilityText;
     private readonly TMP_Text[] forecastTexts = new TMP_Text[4];
 
     private RectTransform gaugeSafeZone;
@@ -106,7 +108,7 @@ public class GravityHUD : MonoBehaviour
         panelRect.anchorMax = new Vector2(0.5f, 1f);
         panelRect.pivot = new Vector2(0.5f, 1f);
 
-        CreateText("Heading", panelRect, new Vector2(-270f, 53f), new Vector2(220f, 22f), 15f,
+        headingText = CreateText("Heading", panelRect, new Vector2(-270f, 53f), new Vector2(220f, 22f), 15f,
             TextAlignmentOptions.Left, "重力场  GRAVITY FIELD", new Color32(170, 222, 240, 255));
         counterweightText = CreateText("CounterweightStatus", panelRect, new Vector2(0f, 53f), new Vector2(270f, 22f), 12f,
             TextAlignmentOptions.Center, "重 H 下坠 · 轻 L 上浮 · 稳 Z 配平", new Color32(215, 190, 125, 255));
@@ -140,7 +142,7 @@ public class GravityHUD : MonoBehaviour
         Image stabilityBar = CreateImage("StabilityBar", panelRect, new Vector2(194f, 26f), new Vector2(130f, 12f));
         stabilityBar.color = new Color32(23, 36, 54, 255);
         stabilityFill = CreateFill("StabilityFill", stabilityBar.rectTransform, new Color32(68, 218, 172, 255));
-        CreateText("StabilityKeyHint", panelRect, new Vector2(301f, 26f), new Vector2(62f, 20f), 11f,
+        stabilityText = CreateText("StabilityKeyHint", panelRect, new Vector2(301f, 26f), new Vector2(62f, 20f), 11f,
             TextAlignmentOptions.Right, "100%", new Color32(177, 205, 219, 255));
 
         CreateText("CalibrationLabel", panelRect, new Vector2(-325f, -1f), new Vector2(100f, 22f), 13f,
@@ -176,10 +178,9 @@ public class GravityHUD : MonoBehaviour
             return;
         }
 
-        float widthScale = Screen.width > 0 ? Screen.width / 1000f : 1f;
-        float heightScale = Screen.height > 0 ? Screen.height / 720f : 1f;
-        float scale = Mathf.Clamp(Mathf.Min(widthScale, heightScale), 0.85f, 1.25f);
-        rootRect.localScale = Vector3.one * scale;
+        RectTransform canvas = rootRect.parent as RectTransform;
+        float width = canvas != null ? canvas.rect.width : Screen.width;
+        rootRect.localScale = Vector3.one * StageHud.GravityHudScale(width);
         lastScreenWidth = Screen.width;
         lastScreenHeight = Screen.height;
     }
@@ -223,6 +224,8 @@ public class GravityHUD : MonoBehaviour
         offsetText.text = (offset >= 0f ? "+" : "") + offset.ToString("F2") + " / " + maxOffset.ToString("F1");
         offsetText.color = stateColor;
 
+        GravitySection section = GetGravitySection();
+        headingText.text = section != null ? "重力场  ·  " + section.title : "重力场  GRAVITY FIELD";
         if (judgeLineController != null && judgeLineController.TryGetCounterweightTarget(out WeightType targetWeight, out float linkRemaining))
         {
             int remainingBeats = Mathf.CeilToInt(linkRemaining / (chartData != null && chartData.bpm > 0f ? 60f / chartData.bpm : 0.5f));
@@ -232,7 +235,7 @@ public class GravityHUD : MonoBehaviour
         }
         else
         {
-            counterweightText.text = "重下坠 · 轻上浮 · 稳定音配平";
+            counterweightText.text = section != null ? section.hint : "重下坠 · 轻上浮 · 稳定音配平";
             counterweightText.color = new Color32(215, 190, 125, 255);
         }
 
@@ -244,6 +247,7 @@ public class GravityHUD : MonoBehaviour
         float stability = stabilitySystem != null ? stabilitySystem.GetStability() : 0f;
         float maxStability = stabilitySystem != null ? Mathf.Max(1f, stabilitySystem.maxStability) : 100f;
         float stabilityRatio = Mathf.Clamp01(stability / maxStability);
+        stabilityText.text = $"{Mathf.RoundToInt(stabilityRatio * 100f)}%";
         SetFill(stabilityFill, stabilityRatio);
         stabilityFill.GetComponent<Image>().color = stabilityRatio < 0.3f
             ? new Color32(255, 104, 112, 255)
@@ -282,6 +286,18 @@ public class GravityHUD : MonoBehaviour
         }
 
         RefreshForecast(beatDuration);
+    }
+
+    private GravitySection GetGravitySection()
+    {
+        GravitySection[] sections = chartData != null ? chartData.gravitySections : null;
+        if (sections == null || gameManager == null)
+            return null;
+        float time = Mathf.Max(0f, gameManager.GetMusicTime());
+        for (int i = sections.Length - 1; i >= 0; i--)
+            if (sections[i] != null && sections[i].time <= time)
+                return sections[i];
+        return null;
     }
 
     private void RefreshForecast(float beatDuration)

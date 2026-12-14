@@ -1,6 +1,7 @@
 ﻿using UnityEngine;
 using UnityEngine.UI;
 
+[DefaultExecutionOrder(-5)]
 public class JudgeLineController : MonoBehaviour
 {
     [Header("References")]
@@ -88,19 +89,20 @@ public class JudgeLineController : MonoBehaviour
 
     private void Update()
     {
-        if (gameManager != null && !gameManager.IsPlaying())
+        if (gameManager != null && !gameManager.CanJudgeNotes)
         {
             return;
         }
 
+        float chartDelta = Time.deltaTime * (gameManager != null ? gameManager.PlaybackSpeed : 1f);
         if (gravityLockTimer > 0f)
         {
-            gravityLockTimer = Mathf.Max(0f, gravityLockTimer - Time.deltaTime);
+            gravityLockTimer = Mathf.Max(0f, gravityLockTimer - chartDelta);
         }
 
         ExpireCounterweightWindow();
 
-        UpdateSpringBack();
+        UpdateSpringBack(chartDelta);
         UpdateShake();
         ApplyPosition();
     }
@@ -113,12 +115,17 @@ public class JudgeLineController : MonoBehaviour
             return;
         }
 
-        shakeTimer -= Time.deltaTime;
+        shakeTimer = Mathf.Max(0f, shakeTimer - Time.deltaTime);
+        float progress = 1f - shakeTimer / Mathf.Max(shakeDuration, 0.001f);
+        shakeOffsetY = Mathf.Sin(progress * Mathf.PI * 4f) * shakeStrength * (1f - progress);
+    }
 
-        float randomValue = Random.Range(-1f, 1f);
-        float fade = shakeTimer / shakeDuration;
-
-        shakeOffsetY = randomValue * shakeStrength * fade;
+    internal void ResetPracticeField()
+    {
+        offsetY = velocityY = shakeOffsetY = shakeTimer = gravityLockTimer = calibrationEnergy = 0f;
+        BreakCounterweightChain();
+        UpdateCalibrationUI();
+        ApplyPosition();
     }
 
     public void PlayShake(float strength, float duration)
@@ -341,22 +348,22 @@ public class JudgeLineController : MonoBehaviour
         return Mathf.Abs(offsetY);
     }
 
-    private void UpdateSpringBack()
+    private void UpdateSpringBack(float chartDelta)
     {
-        velocityY += -offsetY * springForce * Time.deltaTime;
-        velocityY *= Mathf.Pow(Mathf.Clamp(damping, 0.01f, 1f), Time.deltaTime * 60f);
-        offsetY += velocityY * Time.deltaTime;
+        velocityY += -offsetY * springForce * chartDelta;
+        velocityY *= Mathf.Pow(Mathf.Clamp(damping, 0.01f, 1f), chartDelta * 60f);
+        offsetY += velocityY * chartDelta;
 
         offsetY = Mathf.Clamp(offsetY, -maxOffset, maxOffset);
     }
 
     private void ApplyPosition()
     {
-        Vector3 offset = Vector3.up * (offsetY + shakeOffsetY);
+        Vector3 offset = Vector3.up * offsetY;
 
         if (judgeLine != null)
         {
-            judgeLine.position = judgeLineBasePosition + offset;
+            judgeLine.position = judgeLineBasePosition + offset + Vector3.up * shakeOffsetY;
             float intensity = Mathf.Clamp01(Mathf.Abs(offsetY) / Mathf.Max(0.01f, maxOffset));
             judgeLine.localScale = new Vector3(
                 judgeLineBaseScale.x,

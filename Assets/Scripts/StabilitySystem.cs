@@ -38,7 +38,7 @@ public class StabilitySystem : MonoBehaviour
 
     private void Update()
     {
-        if (gameManager == null || !gameManager.IsPlaying())
+        if (gameManager == null || !gameManager.CanJudgeNotes)
         {
             return;
         }
@@ -108,7 +108,7 @@ public class StabilitySystem : MonoBehaviour
 
         UpdateUI();
 
-        if (stability <= 0f)
+        if (stability <= 0f && (gameManager == null || !gameManager.IsPractice))
         {
             Fail();
         }
@@ -122,14 +122,15 @@ public class StabilitySystem : MonoBehaviour
         }
 
         float absOffset = judgeLineController.GetAbsOffset();
+        float chartDelta = Time.deltaTime * (gameManager != null ? gameManager.PlaybackSpeed : 1f);
 
         if (absOffset >= dangerOffset)
         {
-            ChangeStability(-dangerLossPerSecond * Time.deltaTime);
+            ChangeStability(-dangerLossPerSecond * chartDelta);
         }
         else if (absOffset >= warningOffset)
         {
-            ChangeStability(-warningLossPerSecond * Time.deltaTime);
+            ChangeStability(-warningLossPerSecond * chartDelta);
         }
     }
 

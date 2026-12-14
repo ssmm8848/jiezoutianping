@@ -28,7 +28,9 @@ public class JudgeSystem : MonoBehaviour
     public float judgeTextShowTime = 0.3f;
 
     private float judgeTextTimer = 0f;
-    private const string InputOffsetKey = "GB_InputOffsetMs";
+    private AudioSource hitAudio;
+    private float hitDelta;
+    private StageHud stageHud;
 
     private void Update()
     {
@@ -38,6 +40,7 @@ public class JudgeSystem : MonoBehaviour
     private void Start()
     {
         LoadSavedInputOffset();
+        hitAudio = RhythmFeedback.CreateSoundSource(gameObject);
     }
 
     private void UpdateJudgeTextTimer()
@@ -60,18 +63,37 @@ public class JudgeSystem : MonoBehaviour
         }
     }
 
+    internal void ClearFeedback()
+    {
+        stageHud?.ClearJudgement();
+        judgeTextTimer = 0f;
+        if (judgeText != null)
+            judgeText.text = "";
+    }
+
+    internal void UseStageHud(StageHud hud)
+    {
+        stageHud = hud;
+        if (judgeText != null)
+            judgeText.gameObject.SetActive(false);
+    }
+
     public JudgeResult Judge(Note note)
     {
-        if (gameManager == null || note == null)
+        return JudgeAt(note, GetAdjustedMusicTime());
+    }
+
+    internal JudgeResult JudgeAt(Note note, float adjustedMusicTime)
+    {
+        if (gameManager == null || note == null || note.hasBeenHit || note.hasMissed)
         {
             return JudgeResult.Miss;
         }
 
-        float currentMusicTime = GetAdjustedMusicTime();
-        float timeDiff = Mathf.Abs(currentMusicTime - note.hitTime);
-
-        JudgeResult result = GetJudgeResult(timeDiff);
-
+        hitDelta = (adjustedMusicTime - note.hitTime) / gameManager.PlaybackSpeed;
+        JudgeResult result = GetJudgeResult(Mathf.Abs(hitDelta));
+        if (result == JudgeResult.Miss)
+            return result;
         ApplyJudgeResult(note, result);
 
         return result;
@@ -79,13 +101,12 @@ public class JudgeSystem : MonoBehaviour
 
     public void SetInputOffsetMilliseconds(float milliseconds, bool save = true)
     {
-        milliseconds = Mathf.Clamp(milliseconds, -200f, 200f);
+        milliseconds = RhythmTiming.ClampOffset(milliseconds);
         inputOffsetSeconds = milliseconds / 1000f;
 
         if (save)
         {
-            PlayerPrefs.SetFloat(InputOffsetKey, milliseconds);
-            PlayerPrefs.Save();
+            RhythmTiming.SaveOffset(milliseconds);
         }
 
         Debug.Log($"设置按键延迟：{milliseconds:F0} ms");
@@ -103,7 +124,7 @@ public class JudgeSystem : MonoBehaviour
             return 0f;
         }
 
-        return gameManager.GetMusicTime() + inputOffsetSeconds;
+        return gameManager.GetMusicTime() + inputOffsetSeconds * gameManager.PlaybackSpeed;
     }
 
     public float GetGravityOffset()
@@ -113,9 +134,9 @@ public class JudgeSystem : MonoBehaviour
 
     private void LoadSavedInputOffset()
     {
-        if (PlayerPrefs.HasKey(InputOffsetKey))
+        if (PlayerPrefs.HasKey(RhythmTiming.OffsetKey))
         {
-            float savedOffset = PlayerPrefs.GetFloat(InputOffsetKey, 0f);
+            float savedOffset = RhythmTiming.ReadOffset();
             SetInputOffsetMilliseconds(savedOffset, false);
         }
     }
@@ -132,7 +153,7 @@ public class JudgeSystem : MonoBehaviour
 
         if (scoreManager != null)
         {
-            scoreManager.ApplyJudgeResult(JudgeResult.Miss);
+            scoreManager.ApplyTimedJudgement(JudgeResult.Miss, 0f, note.hitTime);
         }
         if (stabilitySystem != null)
         {
@@ -147,12 +168,11 @@ public class JudgeSystem : MonoBehaviour
 
         note.hasMissed = true;
 
-        if (hitEffectSystem != null)
+        Vector3 impact = note.judgePoint != null ? note.judgePoint.position : note.transform.position;
+        if (gameManager?.PlayJudgementImpact(impact, JudgeResult.Miss, 0f) != true && hitEffectSystem != null)
         {
-            hitEffectSystem.PlayMissEffect(note.transform.position);
+            hitEffectSystem.PlayMissEffect(impact);
         }
-
-        Debug.Log($"Auto Miss: lane={note.lane}, time={note.hitTime}");
 
         Destroy(note.gameObject);
     }
@@ -180,10 +200,11 @@ public class JudgeSystem : MonoBehaviour
     private void ApplyJudgeResult(Note note, JudgeResult result)
     {
         ShowJudgeText(result);
+        RhythmFeedback.PlayHit(hitAudio, result);
 
         if (scoreManager != null)
         {
-            scoreManager.ApplyJudgeResult(result);
+            scoreManager.ApplyTimedJudgement(result, hitDelta, note.hitTime);
         }
 
         if (stabilitySystem != null)
@@ -196,21 +217,10 @@ public class JudgeSystem : MonoBehaviour
             judgeLineController.AddCalibrationEnergy(result, note.weightType);
         }
 
-        if (result == JudgeResult.Miss)
+        Vector3 impact = note.judgePoint != null ? note.judgePoint.position : note.transform.position;
+        if (!gameManager.PlayJudgementImpact(impact, result, hitDelta) && hitEffectSystem != null)
         {
-            if (judgeLineController != null)
-            {
-                judgeLineController.BreakCounterweightChain();
-            }
-
-            note.hasMissed = true;
-            Debug.Log($"Miss: lane={note.lane}, time={note.hitTime}");
-            Destroy(note.gameObject);
-            return;
-        }
-        if (hitEffectSystem != null)
-        {
-            hitEffectSystem.PlayHitEffect(note.transform.position, note.weightType);
+            hitEffectSystem.PlayHitEffect(impact, note.weightType);
         }
 
         note.hasBeenHit = true;
@@ -241,7 +251,7 @@ public class JudgeSystem : MonoBehaviour
 
             if (hitEffectSystem != null)
             {
-                hitEffectSystem.PlayCounterweightEffect(note.transform.position);
+                hitEffectSystem.PlayCounterweightEffect(impact);
             }
 
             ShowCounterweightText(result);
@@ -277,26 +287,32 @@ public class JudgeSystem : MonoBehaviour
             ShowWeightFeedback(note.weightType, result);
         }
 
-        Debug.Log($"{result}: lane={note.lane}, time={note.hitTime}, weight={note.weightType}");
-
         Destroy(note.gameObject);
     }
 
     private void ShowJudgeText(JudgeResult result)
     {
+        if (stageHud != null)
+        {
+            stageHud.ShowJudgement(result, hitDelta);
+            return;
+        }
+
         if (judgeText == null)
         {
             return;
         }
 
-        judgeText.text = result.ToString();
-        judgeText.color = Color.white;
+        string timing = result == JudgeResult.Miss ? "" : RhythmFeedback.TimingLabel(hitDelta);
+        judgeText.text = result.ToString().ToUpperInvariant() +
+            (timing.Length == 0 ? "" : "\n<size=62%>" + timing + "</size>");
+        judgeText.color = RhythmFeedback.JudgeColor(result);
         judgeTextTimer = judgeTextShowTime;
     }
 
     private void ShowWeightFeedback(WeightType weightType, JudgeResult result)
     {
-        if (judgeText == null || weightType == WeightType.Normal)
+        if ((stageHud == null && judgeText == null) || weightType == WeightType.Normal)
         {
             return;
         }
@@ -321,13 +337,27 @@ public class JudgeSystem : MonoBehaviour
                 return;
         }
 
-        judgeText.text = result + "\n" + forceLabel;
+        if (stageHud != null)
+        {
+            stageHud.SetJudgementContext(forceLabel, forceColor);
+            return;
+        }
+
+        string timing = RhythmFeedback.TimingLabel(hitDelta);
+        judgeText.text = result.ToString().ToUpperInvariant() + "\n<size=62%>" + forceLabel +
+            (timing.Length == 0 ? "" : "  ·  " + timing) + "</size>";
         judgeText.color = forceColor;
         judgeTextTimer = Mathf.Max(judgeTextShowTime, 0.55f);
     }
 
     private void ShowCounterweightText(JudgeResult result)
     {
+        if (stageHud != null)
+        {
+            stageHud.SetJudgementContext($"重力配平  +{counterweightScoreBonus}", new Color32(115, 239, 195, 255));
+            return;
+        }
+
         if (judgeText == null)
         {
             return;

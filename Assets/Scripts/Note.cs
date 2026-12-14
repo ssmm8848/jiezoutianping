@@ -75,7 +75,8 @@ public class Note : MonoBehaviour
 
         transform.Rotate(0f, spinSpeed * Time.deltaTime, spinSpeed * 0.36f * Time.deltaTime, Space.Self);
         UpdateMovement();
-        CheckAutoMiss();
+        if (gameManager.CanJudgeNotes)
+            CheckAutoMiss();
     }
 
     private void CheckAutoMiss()
@@ -84,7 +85,8 @@ public class Note : MonoBehaviour
             ? judgeSystem.GetAdjustedMusicTime()
             : gameManager.GetMusicTime();
 
-        if (currentMusicTime <= hitTime + missWindow)
+        float window = judgeSystem != null ? judgeSystem.badWindow : missWindow;
+        if (currentMusicTime <= hitTime + window * gameManager.PlaybackSpeed)
         {
             return;
         }
@@ -108,14 +110,19 @@ public class Note : MonoBehaviour
             return;
         }
 
-        float currentMusicTime = gameManager.GetMusicTime();
+        float currentMusicTime = judgeSystem != null ? judgeSystem.GetAdjustedMusicTime() : gameManager.GetMusicTime();
         float timeToHit = hitTime - currentMusicTime;
         float progress = 1f - timeToHit / Mathf.Max(0.01f, spawnAheadTime);
         progress = Mathf.Clamp01(progress);
-        Vector3 position = Vector3.Lerp(spawnPosition, judgePoint.position, progress);
         float gravityOffset = judgeSystem != null ? judgeSystem.GetGravityOffset() : 0f;
-        float gravityCurve = gravityOffset * gravityBendStrength * Mathf.Sin(progress * Mathf.PI);
-        transform.position = position + Vector3.up * gravityCurve;
+        transform.position = PathPosition(spawnPosition, judgePoint.position, progress, gravityOffset, gravityBendStrength);
+    }
+
+    internal static Vector3 PathPosition(Vector3 spawn, Vector3 target, float progress, float gravityOffset, float bend)
+    {
+        Vector3 position = Vector3.Lerp(spawn, target, progress);
+        position.y += gravityOffset * bend * Mathf.Sin(progress * Mathf.PI);
+        return position;
     }
 
     private void ApplyVisual()
@@ -128,6 +135,13 @@ public class Note : MonoBehaviour
         if (noteRenderer == null)
         {
             Debug.LogWarning("Note 缺少 MeshRenderer，无法设置棱晶外观");
+            return;
+        }
+
+        int skin = NoteSkins.Selected;
+        if (skin != 1)
+        {
+            ApplySpriteSkin(skin);
             return;
         }
 
@@ -170,6 +184,27 @@ public class Note : MonoBehaviour
                 spinSpeed = 42f;
                 break;
         }
+    }
+
+    private void ApplySpriteSkin(int skin)
+    {
+        noteRenderer.enabled = false;
+        TrailRenderer trail = GetComponent<TrailRenderer>();
+        if (trail != null)
+            trail.enabled = false;
+
+        GameObject art = new GameObject("Note Skin", typeof(SpriteRenderer));
+        art.transform.SetParent(transform, false);
+        Camera camera = Camera.main;
+        if (camera != null)
+            art.transform.rotation = camera.transform.rotation;
+        SpriteRenderer sprite = art.GetComponent<SpriteRenderer>();
+        sprite.sprite = NoteSkins.SpriteFor(skin);
+        sprite.color = RhythmFeedback.WeightColor(weightType);
+        sprite.sortingOrder = 1;
+        float thickness = weightType == WeightType.Heavy ? 1.18f : weightType == WeightType.Light ? 0.78f : 1f;
+        transform.localScale = new Vector3(0.84f, 0.76f * thickness, 0.84f);
+        spinSpeed = 0f;
     }
 
     private Material GetMaterialByWeightType(WeightType type)

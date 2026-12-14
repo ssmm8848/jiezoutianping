@@ -301,8 +301,8 @@ public class PauseMenuUI : MonoBehaviour
     {
         if (noteTravelTimeSlider != null)
         {
-            noteTravelTimeSlider.minValue = 4f;
-            noteTravelTimeSlider.maxValue = 24f;
+            noteTravelTimeSlider.minValue = NoteScrollSpeed.Min;
+            noteTravelTimeSlider.maxValue = NoteScrollSpeed.Max;
 
             if (noteSpawner != null)
             {
@@ -393,7 +393,7 @@ public class PauseMenuUI : MonoBehaviour
     {
         if (noteTravelTimeValueText != null)
         {
-            noteTravelTimeValueText.text = $"流速：{value:F1}（越大越快）";
+            noteTravelTimeValueText.text = NoteScrollSpeed.Label(value);
         }
     }
 

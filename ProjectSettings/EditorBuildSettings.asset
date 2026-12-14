@@ -17,4 +17,10 @@ EditorBuildSettings:
   - enabled: 1
     path: Assets/Scenes/Rhythm2DScene.unity
     guid: 2f6589cce3a4485e8338f67eddb4b8f5
+  - enabled: 1
+    path: Assets/Scenes/WorkshopScene.unity
+    guid: 793c536364b84ecf81baa4a7fc27c243
+  - enabled: 1
+    path: Assets/Scenes/SettingsScene.unity
+    guid: c8e6e5fc30cb4120a007a02f0e1b4240
   m_configObjects: {}

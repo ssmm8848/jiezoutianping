@@ -36,6 +36,14 @@ public class NoteData
 }
 
 [Serializable]
+public class GravitySection
+{
+    public float time;
+    public string title;
+    public string hint;
+}
+
+[Serializable]
 public class ChartJsonData
 {
     public string songId;
@@ -47,7 +55,21 @@ public class ChartJsonData
     public float bpm;
     public float offset;
     public float spawnAheadTime;
+    public int recordRevision;
+    public float[] beatTimes;
+    public GravitySection[] gravitySections;
     public List<NoteData> notes;
+
+    internal static ChartJsonData Read(TextAsset asset)
+    {
+        if (asset == null)
+            return null;
+
+        ChartJsonData chart = JsonUtility.FromJson<ChartJsonData>(asset.text);
+        if (chart != null)
+            chart.level = ChartDifficulty.Calculate(chart.notes);
+        return chart;
+    }
 }
 
 public class ChartData : MonoBehaviour
@@ -65,6 +87,9 @@ public class ChartData : MonoBehaviour
     public float bpm;
     public float offset;
     public float spawnAheadTime = 2f;
+    [NonSerialized] public int recordRevision;
+    [NonSerialized] public float[] beatTimes;
+    [NonSerialized] public GravitySection[] gravitySections;
 
     [Header("Notes")]
     public List<NoteData> notes = new List<NoteData>();
@@ -77,6 +102,10 @@ public class ChartData : MonoBehaviour
     public void LoadChartFromJson()
     {
         notes.Clear();
+        level = 0;
+        recordRevision = 0;
+        beatTimes = null;
+        gravitySections = null;
 
         if (SelectedSongData.Instance != null)
         {
@@ -105,7 +134,7 @@ public class ChartData : MonoBehaviour
             return;
         }
 
-        ChartJsonData chartJsonData = JsonUtility.FromJson<ChartJsonData>(chartJsonFile.text);
+        ChartJsonData chartJsonData = ChartJsonData.Read(chartJsonFile);
 
         if (chartJsonData == null)
         {
@@ -122,10 +151,16 @@ public class ChartData : MonoBehaviour
         bpm = chartJsonData.bpm;
         offset = chartJsonData.offset;
         spawnAheadTime = chartJsonData.spawnAheadTime;
+        recordRevision = chartJsonData.recordRevision;
+        beatTimes = chartJsonData.beatTimes;
+        gravitySections = chartJsonData.gravitySections;
 
         if (chartJsonData.notes != null)
         {
             notes = chartJsonData.notes;
+            notes.RemoveAll(note => note == null || note.lane < 0 || note.lane > 3 ||
+                float.IsNaN(note.time) || float.IsInfinity(note.time));
+            notes.Sort((a, b) => a.time.CompareTo(b.time));
         }
         else
         {

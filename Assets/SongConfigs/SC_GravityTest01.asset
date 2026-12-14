@@ -15,9 +15,11 @@ MonoBehaviour:
   songId: gravity_test_01
   title: Gravity Test 01
   artist: Liboyan
+  coverSprite: {fileID: 21300000, guid: 11c31aafae944cc7aff82e962ccfcf4f, type: 3}
   audioClip: {fileID: 8300000, guid: 2b1b4924fc53f674a9fe7d7f0d6847f6, type: 3}
   previewStartTime: 100
   previewDuration: 16
   easyChart: {fileID: 4900000, guid: 1367019598f88b342876db9223b0a94a, type: 3}
   normalChart: {fileID: 4900000, guid: caa248a20343a3a42969322e90c26a7f, type: 3}
   hardChart: {fileID: 4900000, guid: 5ef721bdb00d6f445817843d4f5107ab, type: 3}
+  gravityShowcaseChart: {fileID: 4900000, guid: d21aaf2efd4545799e2d72c80cf55ea8, type: 3}

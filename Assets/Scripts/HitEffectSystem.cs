@@ -105,6 +105,7 @@ public class HitEffectSystem : MonoBehaviour
         GameObject burstObject = new GameObject("Gravity Hit Sparks", typeof(ParticleSystem));
         burstObject.transform.position = position;
         ParticleSystem particles = burstObject.GetComponent<ParticleSystem>();
+        particles.Stop(false, ParticleSystemStopBehavior.StopEmittingAndClear);
         ParticleSystem.MainModule main = particles.main;
         main.duration = 0.42f;
         main.loop = false;
